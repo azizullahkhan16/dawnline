@@ -14,17 +14,25 @@ readonly API_TIMEOUT_SECONDS=120
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly REPO_ROOT
 readonly CONFIG_FILE="${REPO_ROOT}/infra/kind/cluster.yaml"
+readonly STORAGE_CLASS_FILE="${REPO_ROOT}/infra/kind/storage-class.yaml"
+
+# Both must match the worker's extraMounts entry in infra/kind/cluster.yaml.
+readonly DATA_VOLUME="${CLUSTER_NAME}-data"
+readonly NODE_DATA_DIR="/var/local-path-provisioner"
 
 usage() {
   cat <<EOF
 Usage: scripts/cluster.sh <command> [--yes]
 
 Commands:
-  create   Create the cluster from infra/kind/cluster.yaml
-  delete   Delete the cluster and everything in it (asks first; --yes skips the question)
+  create   Create the cluster from infra/kind/cluster.yaml, reusing the data volume if it exists
+  delete   Delete the cluster but keep the data volume (asks first; --yes skips the question)
   stop     Stop the node containers to free memory; the cluster's state is kept
   start    Start a stopped cluster again
-  info     Show node containers, Kubernetes nodes, unhealthy pods and memory use
+  info     Show node containers, Kubernetes nodes, unhealthy pods, memory use and stored data
+
+Data in "retained" volume claims lives on the Docker volume '${DATA_VOLUME}' and survives
+delete. To erase it, delete the cluster and then run: docker volume rm ${DATA_VOLUME}
 EOF
 }
 
@@ -49,6 +57,13 @@ node_containers() {
   docker ps --filter "label=${CLUSTER_LABEL}" --format '{{.Names}}' "$@"
 }
 
+# Reads lines from standard input into the array named by $1. Stands in for mapfile, which
+# needs Bash 4; macOS ships Bash 3.2.
+read_lines() {
+  # read reports failure at end of input even when it filled the array, hence "|| true".
+  IFS=$'\n' read -r -d '' -a "$1" || true
+}
+
 # For a few seconds after a restart the API server rejects requests, even from the admin
 # user (seen as "Forbidden ... cannot list resource nodes"), so poll before waiting on nodes.
 wait_until_ready() {
@@ -65,8 +80,11 @@ cmd_create() {
     echo "Cluster '${CLUSTER_NAME}' already exists."
     return
   fi
+  # Safe to repeat: when the name is taken, Docker reuses the volume and its data.
+  docker volume create "${DATA_VOLUME}" >/dev/null
   kind create cluster --name "${CLUSTER_NAME}" --config "${CONFIG_FILE}"
   wait_until_ready
+  kubectl --context "${KUBE_CONTEXT}" apply -f "${STORAGE_CLASS_FILE}"
   cmd_info
 }
 
@@ -75,25 +93,26 @@ cmd_delete() {
   cluster_exists || die "cluster '${CLUSTER_NAME}' does not exist"
   if [[ "${assume_yes}" != "--yes" ]]; then
     local answer
-    read -r -p "Delete cluster '${CLUSTER_NAME}' and everything in it? [y/N] " answer
+    read -r -p "Delete cluster '${CLUSTER_NAME}'? The data volume '${DATA_VOLUME}' is kept. [y/N] " answer
     [[ "${answer}" == "y" || "${answer}" == "Y" ]] || die "cancelled"
   fi
   kind delete cluster --name "${CLUSTER_NAME}"
+  echo "Kept data volume '${DATA_VOLUME}'. To erase it: docker volume rm ${DATA_VOLUME}"
 }
 
 # kind has no stop command. Stopping the containers works because kind starts them with a
 # restart policy that leaves a container down after `docker stop` (kind v0.33.0, provision.go).
 cmd_stop() {
   local -a running
-  mapfile -t running < <(node_containers)
+  read_lines running < <(node_containers)
   [[ ${#running[@]} -gt 0 ]] || die "no running node containers for '${CLUSTER_NAME}'"
   docker stop "${running[@]}"
 }
 
 cmd_start() {
   local -a control_planes workers
-  mapfile -t control_planes < <(node_containers --all --filter "label=${ROLE_LABEL_KEY}=control-plane")
-  mapfile -t workers < <(node_containers --all --filter "label=${ROLE_LABEL_KEY}=worker")
+  read_lines control_planes < <(node_containers --all --filter "label=${ROLE_LABEL_KEY}=control-plane")
+  read_lines workers < <(node_containers --all --filter "label=${ROLE_LABEL_KEY}=worker")
   [[ ${#control_planes[@]} -gt 0 ]] || die "cluster '${CLUSTER_NAME}' does not exist"
 
   # Control plane first: workers can only rejoin once the API server is back.
@@ -114,7 +133,7 @@ cmd_info() {
   docker ps --all --filter "label=${CLUSTER_LABEL}" --format 'table {{.Names}}\t{{.Status}}'
 
   local -a running
-  mapfile -t running < <(node_containers)
+  read_lines running < <(node_containers)
   if [[ ${#running[@]} -eq 0 ]]; then
     echo
     echo "The cluster is stopped. Start it with: scripts/cluster.sh start"
@@ -133,6 +152,16 @@ cmd_info() {
   echo
   echo "== Memory and CPU per node container =="
   docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' "${running[@]}"
+
+  local -a workers
+  read_lines workers < <(node_containers --filter "label=${ROLE_LABEL_KEY}=worker")
+  if [[ ${#workers[@]} -gt 0 ]]; then
+    echo
+    echo "== Data stored on volume '${DATA_VOLUME}' =="
+    # Git Bash on Windows rewrites arguments that look like Unix paths into Windows paths,
+    # which would break the path inside the container. This variable turns that off.
+    MSYS_NO_PATHCONV=1 docker exec "${workers[0]}" du -sh "${NODE_DATA_DIR}"
+  fi
 }
 
 main() {

@@ -1,0 +1,18 @@
+# Storage for data that must survive a cluster rebuild. Claims opt in with
+# storageClassName: retained; everything else keeps kind's default class.
+# Applied by scripts/cluster.sh create.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: retained
+# kind's built-in provisioner (local-path-provisioner v0.0.34 in kind v0.33.0).
+provisioner: rancher.io/local-path
+parameters:
+  # One fixed folder per claim, so a rebuilt cluster finds the old data. The default folder
+  # name includes the volume's random ID. The provisioner rejects any pattern that does not
+  # start with exactly this, trailing slash included.
+  pathPattern: "{{ .PVC.Namespace }}/{{ .PVC.Name }}/"
+# Deleting a claim keeps its folder; with Delete the provisioner removes it.
+reclaimPolicy: Retain
+# The folder is made on the node the pod lands on, which is the node with the data volume.
+volumeBindingMode: WaitForFirstConsumer

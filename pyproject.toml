@@ -3,6 +3,8 @@ name = "dawnline"
 version = "0.1.0"
 description = "End-to-end MLOps platform for day-ahead electricity demand forecasting, with automated monitoring and retraining."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Azizullah Khan", email = "aziz.bin.aman16@gmail.com" }
 ]
