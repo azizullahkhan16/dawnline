@@ -1,0 +1,300 @@
+# Dawnline: MLOps project plan for day-ahead electricity demand forecasting
+
+Status: draft for your review. Written 28 December 2026.
+Project name: **Dawnline**, chosen 29 December 2026. Planned repo name: `dawnline`.
+Every version and fact below was checked online that day; sources are at the end. Items marked **to verify** are not confirmed yet and are checked in Phase 0.
+
+## 1. What we are building
+
+A system that forecasts tomorrow's hourly electricity demand for one US grid region, and keeps itself accurate without manual work: it collects new data, checks it, retrains, releases the better model, watches it, and retrains again when accuracy drops.
+
+It runs entirely on your laptop. Every part that would differ in a cloud sits behind a standard interface, so moving it later means changing configuration, not code.
+
+**Finished means:** you can run one command, replay 12 months of real data in a few hours, and show on a dashboard each time the system noticed a problem, retrained, and released a new model, with nobody touching it.
+
+## 2. Business case
+
+| | |
+|---|---|
+| Who | An electricity retailer that buys power one day ahead for one grid region (a "balancing authority") |
+| Decision | How many megawatts to buy for each hour of tomorrow |
+| Why accuracy matters | Buy too little and the shortfall is bought at the real-time price. Buy too much and the surplus is paid for and not used. |
+| Model output | 24 hourly demand values for the next day, produced each morning |
+| Main metric | MAPE (average percentage error) of the next-day forecast |
+
+Two baselines the model must be compared with:
+
+1. **Seasonal naive:** tomorrow equals the same hour one week ago. The model must clearly beat this.
+2. **The grid operator's own day-ahead forecast.** EIA publishes it in the same file as the actual demand, so the comparison is free and fair.
+
+Beating the operator is **not** guaranteed. Published projects on the same data report operators at about 3 to 4% error, and LightGBM models anywhere from 2.4% to 6.8% depending on region and weather inputs. So the accuracy target is set at the end of Phase 1, after we have measured our own baselines. The cost model (what one percentage point of error costs) is also written in Phase 1, with its assumptions stated.
+
+This project is judged on the system, not on a record-breaking model. Many public projects already forecast this dataset; few automate the full loop.
+
+## 3. Data
+
+| Source | What | Access | Checked |
+|---|---|---|---|
+| EIA-930 bulk files | Hourly demand, operator's demand forecast, generation, per balancing authority. One CSV per half-year, about 47 MB. | Free download, **no key or account**. Public domain. | Files for 2024 and 2026 return OK. The current file was updated on 27 Dec 2026. |
+| EIA API v2 | The same data, hour by hour | Free key by email. 5,000 rows per request. | Optional. Only needed if we want hourly instead of daily updates. |
+| Open-Meteo | Weather forecasts and history (temperature drives demand) | Free without a key for non-commercial use, up to 10,000 calls a day. Licence CC-BY 4.0, credit required. | Live, archive and historical-forecast endpoints all answered without a key. |
+
+Two data rules that shape the design:
+
+- **Train on forecast weather, not actual weather.** At prediction time we only have a forecast. Open-Meteo keeps past forecasts from about 2022, and forecasts "as issued 1 to 7 days ahead" from January 2024. **To verify:** their pricing FAQ says historical APIs need a paid plan, but the endpoint answered without one.
+- **EIA revises past values.** Each download is stored unchanged with its date, so any training run can be reproduced.
+
+The region is chosen in Phase 1 after checking data quality for a few candidates.
+
+## 4. Architecture
+
+Full diagram with logos and numbered steps: [architecture.html](architecture.html).
+
+```
+GitHub (code + deployment config)
+   |-- GitHub Actions: test, build images --> GitHub Container Registry
+   |-- Argo CD (on the laptop) pulls config and keeps the cluster in sync
+
+kind Kubernetes cluster on the laptop (created by Terraform)
+   Kubeflow Pipelines
+      daily:   ingest -> validate -> features -> forecast tomorrow -> store
+      daily:   monitor (compare yesterday's forecast with actuals, check drift)
+      weekly or when monitoring says so:
+               train -> evaluate vs current model -> register -> release
+   MLflow        experiments and model registry (PostgreSQL + object storage)
+   SeaweedFS     S3-compatible storage: raw data, features, models
+   KServe        serves the current model over HTTP
+   PostgreSQL    forecasts, actuals, errors
+   Prometheus + Grafana   system and model dashboards, alerts
+```
+
+| Job | Tool and version | Why this one | In a cloud |
+|---|---|---|---|
+| Language, packaging | Python 3.12, uv 0.14.0 | MLflow 3.19 needs Python 3.11+. You have 3.12 installed. | Same |
+| Cluster | kind 0.33.0 on Docker Desktop | Real Kubernetes in containers. Kubernetes is in 64% of MLOps postings. | EKS, AKS or GKE |
+| Infrastructure as code | Terraform (you have it; latest 1.17.3), kind provider 0.13.0, Helm 4.3.3 | Terraform is in 44% of postings. Same workflow as a cloud. | Same tool, cloud modules |
+| CI | GitHub Actions | Free on standard runners for public repos | Same |
+| Image registry | GitHub Container Registry | Container storage is currently free | ECR, ACR, Artifact Registry |
+| CD | Argo CD 3.6.7 | Pulls from GitHub, so the laptop needs no inbound access | Same |
+| Pipelines | Kubeflow Pipelines 2.18.3 | Built for ML on Kubernetes. 29% of postings. | Same, or a managed service |
+| Object storage | SeaweedFS 4.59 | S3-compatible, Apache-2.0, and already the default inside Kubeflow Pipelines | S3, Blob, GCS |
+| Data checks | Pandera 0.37.1 | Light, active, schema checks in Python | Same |
+| Model | LightGBM 4.7.0 | Standard for this kind of table data. No GPU needed. | Same |
+| Tracking, registry | MLflow 3.19.0 | 49% of postings, the top ML-specific tool | Same, or managed MLflow |
+| Serving | KServe 0.21.0, Standard mode | Kubernetes-native. Standard mode needs no Knative or Istio. | Same |
+| Dashboards, alerts | Prometheus, Grafana | 21% and 28% of postings | Same, or managed |
+| Drift | Evidently 0.7.23 | Most current of the open-source options | Same |
+
+## 5. Decisions and their reasons
+
+Each becomes a short decision record in the repo. These are good interview material.
+
+- **No MinIO.** Its community edition was archived in April 2026. SeaweedFS is used instead.
+- **No LocalStack.** Since March 2026 it needs an account and token. We don't emulate AWS; we use open standards (S3 API, Kubernetes) that every cloud offers.
+- **No Spark.** A half-year of data for all regions is 47 MB. pandas is enough, and saying why is a better answer than using Spark for show.
+- **No feature store at first.** Features here are time lags and weather, computed in one place. Feast 0.69 is a stretch goal, added only if a real need appears.
+- **Kubeflow over Airflow.** They were close in postings (29% and 24%). Kubeflow is ML-specific and Kubernetes-native. Airflow 3.4.1 is the fallback if Kubeflow is unstable on this laptop.
+- **Accuracy is monitored with real outcomes, drift is the early warning.** Actual demand arrives the next day, so we can measure true error daily. Many use cases can't; this one can.
+- **One serving path.** The daily forecast job calls the KServe endpoint, so the endpoint carries real traffic and its metrics mean something.
+- **Releases go through Git.** The pipeline commits the new model version to the repo and Argo CD applies it. Every release is visible and can be reverted with one commit.
+- **Evidently is a watched risk.** Its last release and commit were in September 2026. NannyML and whylogs are older still. If it breaks, the drift maths (PSI, K-S test) is small enough to write directly.
+- **Model server is a watched risk.** KServe serves MLflow-format models through MLServer, whose last release was a release candidate in December 2025. We plan to use KServe's built-in LightGBM runtime, with a small custom container as fallback.
+
+## 6. Phases
+
+About 136 hours: 9 weeks at 15 hours. Each phase ends with something that works and a check that proves it.
+
+The goal is to learn and experiment with the tools, not only to finish. So each phase also has:
+- **Learn:** what you should be able to explain afterwards, without notes.
+- **Experiments:** things to try beyond the minimum, to see how the tool behaves when something changes or breaks.
+
+The hours include this. Building alone was estimated at 90 hours; the extra 46 for learning is an estimate and will vary by tool. The experiments are suggestions: the exact commands are checked online when we reach each one, and you can skip, swap or add any. Write a short note in the notes repo after each experiment (what you did, what happened, why). Those notes become the interview stories.
+
+### Phase 0: setup and risk checks (14 h, was 8)
+Prove the risky parts work on this laptop before building on them.
+- Create the public GitHub repo and project skeleton (uv, linting, tests, pre-commit).
+- Give WSL 2 about 20 GB of memory and start Docker Desktop.
+- Create a kind cluster with Kubernetes 1.32 or newer (KServe requires it).
+- Install Kubeflow Pipelines and run a sample pipeline.
+- Install KServe in Standard mode and serve a sample LightGBM model.
+- Measure memory with everything running.
+- Confirm the Open-Meteo historical forecast access question.
+
+**Learn:**
+- How kind runs Kubernetes nodes as Docker containers, and how WSL 2 limits the memory Docker can use.
+- What a Kubeflow pipeline run is made of: one pod per step, run by Argo Workflows underneath.
+- What KServe creates in the cluster when you ask it to serve a model.
+
+**Experiments:**
+- Create the cluster with one node, then with three. Compare memory use.
+- Delete a running pod and watch Kubernetes replace it.
+- Run the sample pipeline twice. See which steps are skipped the second time and why (caching).
+- Send the sample model a malformed request and read the error it returns.
+- Delete the model's pod while sending requests and see what the caller gets.
+
+**Done when:** both sample workloads run, memory use is written down, and each "to verify" item is answered. **If Kubeflow isn't stable after about two days, write down what failed and why, then switch to Airflow.** Understanding the failure is part of the learning, so this limit is looser than a pure build would need.
+
+### Phase 1: business case, data, first model (22 h, was 16)
+- Write the one-page problem statement and cost model.
+- Download EIA history and weather. Pick the region.
+- Write data checks (ranges, gaps, duplicates, time zones).
+- Build features: hour, weekday, holidays, demand lags, forecast temperature.
+- Measure the two baselines, then train LightGBM with time-ordered validation (never random splits).
+- Track every run in MLflow (local for now).
+
+**Learn:**
+- Why time series needs time-ordered validation, and what data leakage looks like.
+- What MAPE measures and where it misleads.
+- What MLflow records for a run: parameters, metrics, files, and the model itself.
+
+**Experiments:**
+- Train once with a random split and once with a time-ordered split. Compare the scores to see leakage with your own eyes.
+- Remove the lag features, then the weather features. See which loss hurts accuracy more.
+- Train on actual weather, then on forecast weather. Compare the error on the held-out period.
+- Compare several runs in the MLflow screen, and register one model by hand to see what the registry stores.
+
+**Done when:** there is a results table of baselines and model on a held-out period, and the accuracy target is written down.
+
+### Phase 2: platform as code and CI/CD (24 h, was 16)
+- Terraform creates the cluster and installs Argo CD.
+- Argo CD installs everything else from the repo: SeaweedFS, PostgreSQL, MLflow, Kubeflow Pipelines, KServe, Prometheus, Grafana.
+- GitHub Actions: lint, unit tests, data-check tests, build and push images, compile pipelines.
+- Secrets stay out of Git.
+
+**Learn:**
+- Terraform: what the state file is, and the difference between plan and apply.
+- GitOps: how Argo CD compares the repo with the cluster, and what sync and self-heal do.
+- What a Helm chart turns into before it is installed.
+- GitHub Actions: workflows, jobs, caching, and how secrets are passed in.
+
+**Experiments:**
+- Change something in the cluster by hand. Watch Argo CD notice and undo it. Repeat with self-heal turned off.
+- Run `terraform plan` after a manual change to see how Terraform reports the difference.
+- Render one Helm chart to plain files and read what it will create, before installing it.
+- Break a test on purpose in a pull request and watch the checks block it.
+- Destroy everything and rebuild it. Time how long it takes.
+
+**Done when:** deleting the cluster and running one command rebuilds the whole platform, and a pull request shows green checks.
+
+### Phase 3: training pipeline (22 h, was 14)
+- Turn Phase 1 code into pipeline steps, one container image each: ingest, validate, build features, train, evaluate, register.
+- Evaluation gate: the new model is registered as "challenger" and becomes "champion" only if it beats the current champion on recent data by a set margin.
+- Every step takes a date, so the pipeline can run for any past day.
+- Weekly schedule.
+
+**Learn:**
+- Kubeflow Pipelines: components, parameters, and how files pass from one step to the next through object storage.
+- When a step is cached and when it runs again.
+- How MLflow versions and aliases ("champion", "challenger") work.
+- How a Pandera schema describes what valid data looks like.
+
+**Experiments:**
+- Feed the pipeline bad data (missing hours, negative demand) and watch the validation step stop the run.
+- Run twice with the same inputs to see caching, then turn caching off for one step.
+- Make one step fail on purpose, then add a retry and watch it recover.
+- Open SeaweedFS and find every file one run produced.
+- Run the pipeline for a date in the past.
+
+**Done when:** one run goes from raw data to a registered model with no manual step, and a deliberately bad model is rejected by the gate.
+
+### Phase 4: serving and release (22 h, was 14)
+- KServe serves the champion from object storage.
+- Daily forecast pipeline calls the endpoint and stores 24 hourly values.
+- Release by Git commit; Argo CD applies it. Canary release: 10% of traffic first (KServe supports this in Standard mode since 0.20).
+- Rollback procedure, tested once.
+- Short load test with k6 to record response time.
+
+**Learn:**
+- How KServe loads a model from storage and exposes it, and the request format it expects.
+- How a canary release splits traffic between two versions.
+- How Kubernetes decides a pod is ready for traffic.
+- What response-time percentiles (p50, p95, p99) tell you that an average hides.
+
+**Experiments:**
+- Call the model by hand with `curl` and read the request and the response.
+- Run a canary at 10%, 50% and 100%. Count which version answered each request.
+- Release a deliberately broken model, then roll back with one commit. Time the rollback.
+- With k6, raise the load until response time gets worse. Add a second copy of the model and compare.
+
+**Done when:** a new champion reaches the endpoint without manual steps, and a rollback takes one commit.
+
+### Phase 5: monitoring and automated retraining (22 h, was 14)
+- Daily monitoring pipeline: compare yesterday's forecast with actuals, compute error against both baselines, run drift checks on inputs.
+- Grafana dashboards: model error over time, drift, data freshness, endpoint speed and errors, pipeline health.
+- Alerts for stale data, failed runs, rising error.
+- Retraining rule: start training when 7-day error passes a threshold or drift is detected, with a cool-down so it can't loop.
+
+**Learn:**
+- How Prometheus collects metrics, the main metric types, and enough of its query language to write your own queries.
+- How Grafana dashboards and alert rules are defined.
+- The difference between input drift, a changed relationship between inputs and demand, and falling accuracy.
+- How the drift measures work (PSI, K-S test), and why retraining needs a cool-down.
+
+**Experiments:**
+- Shift the temperature inputs by a few degrees. Find the smallest shift that the drift check catches.
+- Compute PSI by hand for one feature and compare it with Evidently's number.
+- Stop the daily download for a day and confirm the stale-data alert fires.
+- Set the retraining threshold too low and watch what the cool-down prevents.
+- Write three Prometheus queries from scratch, not copied.
+
+**Done when:** feeding the system an unusual period makes it alert, retrain and release, with no manual step.
+
+### Phase 6: proof and portfolio (10 h, was 8)
+- Replay 12 months of real data. Record how many retrains happened and how error compares with a model that was never retrained. This is the headline result.
+- README with architecture diagram, results and a 3-minute demo recording.
+- Decision records, runbook, and a cloud migration note with a Terraform skeleton for one cloud (checked with `terraform validate` only).
+- One page of interview talking points.
+
+**Learn:**
+- How to tell the project as a story: the problem, the design, the result, and the trade-offs you made.
+
+**Experiments:**
+- Replay the same 12 months with daily, weekly and monthly retraining. Compare the error and the number of retrains.
+- Turn the experiment notes from every phase into the interview talking points.
+
+**Done when:** someone can understand the project from the README in five minutes and reproduce it from a clean laptop.
+
+## 7. Risks
+
+| Risk | What we do |
+|---|---|
+| Docker Desktop licence. A paid plan is required for companies with 250+ employees or $10M+ revenue, and this is a company laptop. | Confirm with your employer. If not covered, run Docker Engine inside WSL 2 Ubuntu instead. |
+| Memory. 32 GB total, but only 9 GB was free when checked. No official sizing exists for Kubeflow or KServe. | Measure in Phase 0. Close other apps when the stack runs. Scale down what isn't in use. |
+| Disk. 91 GB free on C:. | Keep data small, prune images. Move Docker's disk to D: (141 GB free) if needed. |
+| Kubeflow on Windows and kind | Phase 0 check, Airflow fallback. |
+| Open-Meteo historical access or limits change | Store everything we download. Fallback: train on actual weather and state the limitation. |
+| MLflow webhooks are experimental | Not used. The pipeline triggers releases itself. |
+| The model doesn't beat the operator's forecast | Acceptable. Report it honestly; the system is the point. |
+
+## 8. Moving to a cloud later
+
+Nothing in the code names a cloud. What changes:
+
+| Local | Cloud |
+|---|---|
+| kind cluster | Managed Kubernetes, created by a different Terraform module |
+| SeaweedFS endpoint | S3, Azure Blob or GCS endpoint and credentials |
+| PostgreSQL in the cluster | Managed PostgreSQL |
+| Kubernetes Secrets | The cloud's secret manager |
+| Port-forwarding | Load balancer and DNS |
+| Fixed laptop resources | Node autoscaling |
+
+This part stays untested until you have cloud access. The README will say so.
+
+## 9. Stretch goals
+
+Only after Phase 6: Feast feature store, several regions, a challenger running in shadow before promotion, forecast ranges instead of single values, deployment to a real cloud.
+
+## Sources
+
+Tools and versions (GitHub release pages, checked 28 Dec 2026): [Kubeflow Pipelines 2.18.3](https://github.com/kubeflow/pipelines/releases/tag/2.18.3), [KServe 0.21.0](https://github.com/kserve/kserve/releases/tag/v0.21.0), [MLflow releases](https://mlflow.org/releases/), [Feast 0.69.0](https://github.com/feast-dev/feast/releases/tag/v0.69.0), [Evidently](https://github.com/evidentlyai/evidently/releases), [MinIO (archived)](https://github.com/minio/minio), [SeaweedFS](https://github.com/seaweedfs/seaweedfs), [Argo CD](https://github.com/argoproj/argo-cd), [kind](https://github.com/kubernetes-sigs/kind), [Terraform kind provider](https://github.com/tehcyx/terraform-provider-kind), [MLServer](https://github.com/SeldonIO/MLServer), [NannyML](https://github.com/NannyML/nannyml), [uv](https://github.com/astral-sh/uv), [Pandera](https://github.com/unionai-oss/pandera)
+
+Official docs: [Kubeflow Pipelines installation](https://www.kubeflow.org/docs/components/pipelines/operator-guides/installation/), [Kubeflow object store](https://www.kubeflow.org/docs/components/pipelines/operator-guides/configure-object-store/), [KServe quickstart](https://kserve.github.io/website/docs/getting-started/quickstart-guide), [KServe Kubernetes deployment](https://kserve.github.io/website/docs/admin-guide/kubernetes-deployment), [KServe canary](https://kserve.github.io/website/docs/model-serving/predictive-inference/rollout-strategies/canary), [KServe S3 storage](https://kserve.github.io/website/docs/model-serving/storage/providers/s3), [MLflow self-hosting](https://mlflow.org/docs/latest/self-hosting/), [MLflow model registry](https://mlflow.org/docs/latest/ml/model-registry/), [MLflow webhooks](https://mlflow.org/docs/latest/self-hosting/webhooks/), [Evidently drift methods](https://docs.evidentlyai.com/metrics/explainer_drift.md), [Feast quickstart](https://docs.feast.dev/getting-started/quickstart), [Docker Desktop Kubernetes](https://docs.docker.com/desktop/kubernetes/), [Docker Desktop licence](https://docs.docker.com/subscription/desktop-license/), [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [GitHub Packages billing](https://docs.github.com/en/billing/concepts/product-billing/github-packages), [Argo CD locally](https://argo-cd.readthedocs.io/en/stable/try_argo_cd_locally/)
+
+Data: [EIA open data documentation](https://www.eia.gov/opendata/documentation.php), [EIA FAQ](https://www.eia.gov/opendata/faqs.php), [EIA reuse terms](https://www.eia.gov/about/copyrights_reuse.php), [Open-Meteo terms](https://open-meteo.com/en/terms), [Open-Meteo historical forecast API](https://open-meteo.com/en/docs/historical-forecast-api), [Open-Meteo pricing](https://open-meteo.com/en/pricing)
+
+Accuracy benchmarks (individual projects, not peer-reviewed): [electricity-demand-forecasting](https://github.com/brianravelo28/electricity-demand-forecasting), [beat-the-grid](https://github.com/MaxListon/beat-the-grid), [balancing-authority](https://github.com/Jeneidi/balancing-authority), [gridpulse](https://github.com/adwitiyashukla/gridpulse)
+
+Context: [LocalStack account requirement](https://github.com/testcontainers/testcontainers-java/issues/11568), [MinIO timeline](https://ttlab.hopto.org/blog/2026-07-17-minio-archived-garage-seaweedfs-ceph-rgw?lang=en), [CNCF 2025 survey](https://www.cncf.io/announcements/2026/01/20/kubernetes-established-as-the-de-facto-operating-system-for-ai-as-production-use-hits-82-in-2025-cncf-annual-cloud-native-survey/), [OpenAI to acquire Astral](https://openai.com/index/openai-to-acquire-astral), [Prefect and Dagster](https://www.zenml.io/blog/dagster-vs-prefect.md), [MLOps Zoomcamp](https://datatalks.club/docs/courses/mlops-zoomcamp/)
+
+Job-posting percentages are from our own count of 72 MLOps-titled postings on 28 Dec 2026: [mlops-tools-2026.html](../diagrams/mlops-tools-2026.html).
