@@ -5,6 +5,7 @@ repos:
       - id: trailing-whitespace
       - id: end-of-file-fixer
       - id: check-yaml
+        # Kubernetes manifests often hold several documents in one file.
         args: [--allow-multiple-documents]
       - id: check-added-large-files
       - id: check-merge-conflict
@@ -14,5 +15,6 @@ repos:
     rev: v0.17.8
     hooks:
       - id: ruff-check
+        # Fix what can be fixed automatically, so a commit stops only for things that need a decision.
         args: [--fix]
       - id: ruff-format
