@@ -1,0 +1,53 @@
+# Python: environment, caches and build output. All rebuilt from pyproject.toml and uv.lock.
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+.ipynb_checkpoints/
+
+# Secrets and local settings. Never commit these.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+kubeconfig
+*.kubeconfig
+
+# Data and model files. They live in object storage, not in Git.
+data/
+*.parquet
+*.lgb
+*.pkl
+*.joblib
+
+# MLflow when run locally (Phase 1).
+mlruns/
+mlartifacts/
+mlflow.db
+
+# Terraform: state can contain secrets, and .terraform/ is downloaded providers.
+# .terraform.lock.hcl is NOT ignored: it pins provider versions and is committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
+!example.tfvars
+
+# Compiled Kubeflow pipeline files, produced by the build.
+*.pipeline.yaml
+
+# Editors and operating system.
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
