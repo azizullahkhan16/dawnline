@@ -1,4 +1,4 @@
-# Create with: kind create cluster --name dawnline --config infra/kind/cluster.yaml
+# Create with scripts/cluster.sh create, which also makes the data volume and storage class.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 # One worker, so workloads stay off the control plane as they would in a real cluster.
@@ -11,3 +11,11 @@ nodes:
     image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
   - role: worker
     image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+    extraMounts:
+      # Volume claims are stored on the Docker volume "dawnline-data", so they outlive the
+      # cluster; kind deletes a node's own disk with it. kind cannot mount a volume by name
+      # (kubernetes-sigs/kind#1966), so this is the volume's folder inside Docker's disk.
+      # A Windows folder is not used: Docker Desktop fixes its permissions at 777, which
+      # breaks database start-up (docker/for-win#4824).
+      - hostPath: /var/lib/docker/volumes/dawnline-data/_data
+        containerPath: /var/local-path-provisioner

@@ -62,7 +62,8 @@ kind Kubernetes cluster on the laptop (created by Terraform)
       weekly or when monitoring says so:
                train -> evaluate vs current model -> register -> release
    MLflow        experiments and model registry (PostgreSQL + object storage)
-   SeaweedFS     S3-compatible storage: raw data, features, models
+   SeaweedFS     one shared S3-compatible store: raw data, features, models,
+                 and Kubeflow's pipeline artifacts (a bucket each)
    KServe        serves the current model over HTTP
    PostgreSQL    forecasts, actuals, errors
    Prometheus + Grafana   system and model dashboards, alerts
@@ -77,7 +78,7 @@ kind Kubernetes cluster on the laptop (created by Terraform)
 | Image registry | GitHub Container Registry | Container storage is currently free | ECR, ACR, Artifact Registry |
 | CD | Argo CD 3.6.7 | Pulls from GitHub, so the laptop needs no inbound access | Same |
 | Pipelines | Kubeflow Pipelines 2.18.3 | Built for ML on Kubernetes. 29% of postings. | Same, or a managed service |
-| Object storage | SeaweedFS 4.59 | S3-compatible, Apache-2.0, and already the default inside Kubeflow Pipelines | S3, Blob, GCS |
+| Object storage | SeaweedFS 4.59 | S3-compatible and Apache-2.0. One shared install that we own; Kubeflow Pipelines and MLflow both point at it. | S3, Blob, GCS |
 | Data checks | Pandera 0.37.1 | Light, active, schema checks in Python | Same |
 | Model | LightGBM 4.7.0 | Standard for this kind of table data. No GPU needed. | Same |
 | Tracking, registry | MLflow 3.19.0 | 49% of postings, the top ML-specific tool | Same, or managed MLflow |
@@ -85,11 +86,87 @@ kind Kubernetes cluster on the laptop (created by Terraform)
 | Dashboards, alerts | Prometheus, Grafana | 21% and 28% of postings | Same, or managed |
 | Drift | Evidently 0.7.23 | Most current of the open-source options | Same |
 
+### Namespaces
+
+Decided 29 December 2026. Two rules: each platform tool keeps the namespace its own install uses, and what we own gets a name we choose, split by owner.
+
+| Namespace | What lives there | Basis |
+|---|---|---|
+| `argocd` | Argo CD | Tool default; its permissions reference this name |
+| `kubeflow` | Kubeflow Pipelines and the pods of pipeline runs | Fixed in the 2.18.3 install files |
+| `kserve` | KServe's controller only, not our models | What KServe's install docs use |
+| `cert-manager` | cert-manager, which KServe needs for webhook certificates | Tool default |
+| `mlflow` | MLflow server | What MLflow's Helm guide uses |
+| `monitoring` | Prometheus, Grafana, alert rules | Common convention, not a tool default |
+| `storage` | The shared SeaweedFS and PostgreSQL | Our choice: shared data services with one owner |
+| `dawnline` | Our own workloads: the served model, the drift job, anything else we write | Our choice: the "team" namespace |
+
+`kube-system` and `local-path-storage` come with kind and are left alone. `default` stays empty, as the Kubernetes docs advise for production clusters.
+
+What follows from this:
+- Services are reached across namespaces as `name.namespace`, for example `seaweedfs.storage`.
+- Secrets do not cross namespaces, so the object-store credentials are created in `kubeflow`, `mlflow` and `dawnline`.
+- One Argo CD application per tool, each deploying into that tool's namespace and matching a folder under `deploy/`. Not one per namespace: `storage` holds two tools, Kubeflow Pipelines installs in two steps, and cluster-wide objects such as the storage class belong to no namespace. Argo CD's docs prescribe no pattern, so this is our choice.
+- Quotas, network rules and permissions attach to namespaces, so this split is what can be isolated later.
+
+To confirm when each tool is installed: that the KServe controller lands in `kserve`, and that standalone Kubeflow runs pipelines in `kubeflow` (seen on the cluster, not stated in its docs). Also to decide in Phase 0 when KServe is installed: its Standard mode asks for a network controller (Gateway API or an Ingress controller), which would bring a namespace of its own that the table does not list yet; the alternative on a laptop is to reach models with a port-forward. For one person on a laptop this is more separation than strictly needed; it is kept because the tools bring their own namespaces anyway and the project is meant to look like a real platform.
+
+### Repository layout
+
+Decided 29 December 2026. No single standard covers a whole MLOps repo, so each part follows the convention for its own kind.
+
+```
+dawnline/
+├── .github/workflows/        CI pipelines
+├── docs/                     plan, architecture, decision records
+├── notebooks/                exploration only, numbered
+├── src/dawnline/             all Python logic
+│   ├── data/                 fetch and validate
+│   ├── features/
+│   ├── training/
+│   ├── forecasting/
+│   └── monitoring/
+├── tests/                    mirrors src/dawnline/
+├── pipelines/                Kubeflow pipeline definitions (thin)
+├── docker/                   one Dockerfile per image
+├── infra/
+│   ├── kind/                 local cluster config
+│   └── terraform/            main.tf, variables.tf, outputs.tf, modules/
+├── deploy/                   everything Argo CD reads
+│   ├── apps/                 one Argo CD application per tool
+│   ├── platform/             tools: one folder each, named after the tool
+│   └── serving/              our model's serving config
+├── loadtest/                 k6 scripts
+├── scripts/                  Bash helpers
+└── data/                     local data, ignored by Git
+```
+
+| Part | Convention it follows |
+|---|---|
+| `src/dawnline/` | Python src layout (Python Packaging guide) |
+| `tests/` beside `src/` | pytest good practices: tests outside application code |
+| `notebooks/`, `data/` | Cookiecutter Data Science: numbered notebooks, data kept out of Git, raw data never edited |
+| `.github/workflows/` | Required by GitHub Actions |
+| `infra/terraform/` | Terraform standard module structure |
+| Inside `deploy/` | Kustomize: a `kustomization.yaml` per folder, base and overlays once there is more than one environment |
+| `deploy/apps/` | Argo CD app of apps, or ApplicationSets; chosen in Phase 2 |
+
+The top-level names `infra/`, `deploy/`, `pipelines/`, `docker/`, `loadtest/` and `scripts/` are common in practice but our choice.
+
+Rules:
+- Logic lives in `src/`; `pipelines/` only wires steps together, so the code can be unit tested without a cluster.
+- `infra/` creates the cluster; `deploy/` is what runs on it, and is the only folder Argo CD reads.
+- Folders under `deploy/platform/` are named after the tool, for example `kubeflow-pipelines/`, `seaweedfs/`, `postgresql/`. Each deploys into the namespace the table above gives for that tool, and has one Argo CD application in `deploy/apps/`.
+- A folder is created when its first file arrives. No empty placeholders.
+
+One departure from convention: Argo CD's best practices recommend a separate Git repository for Kubernetes config. Everything stays in one repo here because it is easier to follow and to show for a one-person project; a team would move `deploy/` to its own repo.
+
 ## 5. Decisions and their reasons
 
 Each becomes a short decision record in the repo. These are good interview material.
 
 - **No MinIO.** Its community edition was archived in April 2026. SeaweedFS is used instead.
+- **One shared object store, not one per tool.** Decided 29 December 2026. Kubeflow Pipelines ships its own SeaweedFS (4.54 in 2.18.3), but we install one SeaweedFS ourselves and point Kubeflow and MLflow at it, with separate buckets (`kfp-artifacts`, `mlflow`, `data`). Reasons: it is how a cloud setup looks, where every tool uses the same S3 service; our data does not disappear when Kubeflow is reinstalled; and moving to a cloud is an endpoint and credentials change. Until Phase 2, the copy bundled with Kubeflow is used as it is; the steps and what has to change are listed under Phase 2.
 - **No LocalStack.** Since March 2026 it needs an account and token. We don't emulate AWS; we use open standards (S3 API, Kubernetes) that every cloud offers.
 - **No Spark.** A half-year of data for all regions is 47 MB. pandas is enough, and saying why is a better answer than using Spark for show.
 - **No feature store at first.** Features here are time lags and weather, computed in one place. Feast 0.69 is a stretch goal, added only if a real need appears.
@@ -158,6 +235,14 @@ Prove the risky parts work on this laptop before building on them.
 ### Phase 2: platform as code and CI/CD (24 h, was 16)
 - Terraform creates the cluster and installs Argo CD.
 - Argo CD installs everything else from the repo: SeaweedFS, PostgreSQL, MLflow, Kubeflow Pipelines, KServe, Prometheus, Grafana.
+- Kubeflow Pipelines is installed without its bundled SeaweedFS and pointed at the shared one. The shared SeaweedFS uses the `retained` storage class so its data survives a cluster rebuild. Four places in the 2.18.3 install files name the bundled store and all have to change:
+  - the API server, through its `OBJECTSTORECONFIG_*` settings (host, port, bucket, keys);
+  - pipeline steps, through `defaultPipelineRoot` and `providers` in the `kfp-launcher` ConfigMap. The root uses the `s3://` scheme, for example `s3://kfp-artifacts/v2/artifacts`; the default `minio://` scheme belongs to the bundled store;
+  - Argo Workflows, through `artifactRepository` in `workflow-controller-configmap`, which has the endpoint `seaweedfs.kubeflow.svc:9000` written in and is what saves step logs;
+  - the UI (`ml-pipeline-ui`), which reads the same credentials and has no host setting in its install file. **To verify** at the switch: where it looks for the store.
+- The buckets (`kfp-artifacts`, `mlflow`, `data`) are created as part of the SeaweedFS install. The bundled copy creates its own bucket at start-up, and the Kubeflow docs do not say Kubeflow creates one.
+- The credentials Secret in `kubeflow` keeps the name `mlpipeline-minio-artifact`, with our own keys in place of the demo ones. The API server, the UI and Argo all refer to that name.
+- Kubeflow's run history is reset at the switch, not migrated. Runs made on the bundled store would stay listed in MySQL while their files are in the old store.
 - GitHub Actions: lint, unit tests, data-check tests, build and push images, compile pipelines.
 - Secrets stay out of Git.
 
@@ -273,7 +358,7 @@ Nothing in the code names a cloud. What changes:
 | Local | Cloud |
 |---|---|
 | kind cluster | Managed Kubernetes, created by a different Terraform module |
-| SeaweedFS endpoint | S3, Azure Blob or GCS endpoint and credentials |
+| SeaweedFS endpoint (one, shared by Kubeflow, MLflow and our code) | S3, Azure Blob or GCS endpoint and credentials |
 | PostgreSQL in the cluster | Managed PostgreSQL |
 | Kubernetes Secrets | The cloud's secret manager |
 | Port-forwarding | Load balancer and DNS |
@@ -283,13 +368,19 @@ This part stays untested until you have cloud access. The README will say so.
 
 ## 9. Stretch goals
 
-Only after Phase 6: Feast feature store, several regions, a challenger running in shadow before promotion, forecast ranges instead of single values, deployment to a real cloud.
+Only after Phase 6: Feast feature store, `dawnline-staging` and `dawnline-prod` namespaces with promotion between them, several regions, a challenger running in shadow before promotion, forecast ranges instead of single values, deployment to a real cloud.
 
 ## Sources
 
 Tools and versions (GitHub release pages, checked 28 Dec 2026): [Kubeflow Pipelines 2.18.3](https://github.com/kubeflow/pipelines/releases/tag/2.18.3), [KServe 0.21.0](https://github.com/kserve/kserve/releases/tag/v0.21.0), [MLflow releases](https://mlflow.org/releases/), [Feast 0.69.0](https://github.com/feast-dev/feast/releases/tag/v0.69.0), [Evidently](https://github.com/evidentlyai/evidently/releases), [MinIO (archived)](https://github.com/minio/minio), [SeaweedFS](https://github.com/seaweedfs/seaweedfs), [Argo CD](https://github.com/argoproj/argo-cd), [kind](https://github.com/kubernetes-sigs/kind), [Terraform kind provider](https://github.com/tehcyx/terraform-provider-kind), [MLServer](https://github.com/SeldonIO/MLServer), [NannyML](https://github.com/NannyML/nannyml), [uv](https://github.com/astral-sh/uv), [Pandera](https://github.com/unionai-oss/pandera)
 
 Official docs: [Kubeflow Pipelines installation](https://www.kubeflow.org/docs/components/pipelines/operator-guides/installation/), [Kubeflow object store](https://www.kubeflow.org/docs/components/pipelines/operator-guides/configure-object-store/), [KServe quickstart](https://kserve.github.io/website/docs/getting-started/quickstart-guide), [KServe Kubernetes deployment](https://kserve.github.io/website/docs/admin-guide/kubernetes-deployment), [KServe canary](https://kserve.github.io/website/docs/model-serving/predictive-inference/rollout-strategies/canary), [KServe S3 storage](https://kserve.github.io/website/docs/model-serving/storage/providers/s3), [MLflow self-hosting](https://mlflow.org/docs/latest/self-hosting/), [MLflow model registry](https://mlflow.org/docs/latest/ml/model-registry/), [MLflow webhooks](https://mlflow.org/docs/latest/self-hosting/webhooks/), [Evidently drift methods](https://docs.evidentlyai.com/metrics/explainer_drift.md), [Feast quickstart](https://docs.feast.dev/getting-started/quickstart), [Docker Desktop Kubernetes](https://docs.docker.com/desktop/kubernetes/), [Docker Desktop licence](https://docs.docker.com/subscription/desktop-license/), [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [GitHub Packages billing](https://docs.github.com/en/billing/concepts/product-billing/github-packages), [Argo CD locally](https://argo-cd.readthedocs.io/en/stable/try_argo_cd_locally/)
+
+Shared object store: [Kubeflow Pipelines: configure object store](https://www.kubeflow.org/docs/components/pipelines/operator-guides/configure-object-store/), [MLflow artifact stores](https://mlflow.org/docs/latest/self-hosting/architecture/artifact-store/), [Argo artifact settings in the Kubeflow 2.18.3 install files](https://raw.githubusercontent.com/kubeflow/pipelines/2.18.3/manifests/kustomize/third-party/argo/base/workflow-controller-configmap-patch.yaml), [Argo CD cluster bootstrapping](https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-bootstrapping/)
+
+Namespaces: [Kubernetes namespaces](https://kubernetes.io/docs/concepts/overview/working-with-objects/namespaces/), [Kubernetes multi-tenancy](https://kubernetes.io/docs/concepts/security/multi-tenancy/), [Argo CD getting started](https://argo-cd.readthedocs.io/en/stable/getting_started/), [KServe Kubernetes deployment](https://kserve.github.io/website/docs/admin-guide/kubernetes-deployment), [cert-manager install](https://cert-manager.io/docs/installation/kubectl/), [MLflow on Kubernetes](https://mlflow.org/docs/latest/self-hosting/kubernetes-helm/), [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack)
+
+Repository layout: [Python src layout](https://packaging.python.org/en/latest/discussions/src-layout-vs-flat-layout/), [pytest good practices](https://docs.pytest.org/en/stable/explanation/goodpractices.html), [Cookiecutter Data Science](https://cookiecutter-data-science.drivendata.org/), [GitHub workflows](https://docs.github.com/en/actions/writing-workflows/about-workflows), [Terraform module structure](https://developer.hashicorp.com/terraform/language/modules/develop/structure), [Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/), [Argo CD best practices](https://argo-cd.readthedocs.io/en/stable/user-guide/best_practices/), [Argo CD cluster bootstrapping](https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-bootstrapping/)
 
 Data: [EIA open data documentation](https://www.eia.gov/opendata/documentation.php), [EIA FAQ](https://www.eia.gov/opendata/faqs.php), [EIA reuse terms](https://www.eia.gov/about/copyrights_reuse.php), [Open-Meteo terms](https://open-meteo.com/en/terms), [Open-Meteo historical forecast API](https://open-meteo.com/en/docs/historical-forecast-api), [Open-Meteo pricing](https://open-meteo.com/en/pricing)
 

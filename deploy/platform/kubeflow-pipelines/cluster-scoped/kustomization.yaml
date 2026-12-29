@@ -1,0 +1,10 @@
+# Kubeflow Pipelines, step 1 of 2: the namespace, resource types (CRDs) and cluster-wide roles.
+# Step 2 is ../namespaced, which needs the namespace and CRDs to exist first.
+#
+#   kubectl apply -k deploy/platform/kubeflow-pipelines/cluster-scoped
+#   kubectl wait --for condition=established --timeout=60s crd --all
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # Keep this version the same as in ../namespaced/kustomization.yaml.
+  - github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=2.18.3

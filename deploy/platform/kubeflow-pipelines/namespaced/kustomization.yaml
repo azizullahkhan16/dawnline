@@ -1,0 +1,20 @@
+# Kubeflow Pipelines, step 2 of 2: everything that runs in the kubeflow namespace.
+# Apply ../cluster-scoped first.
+#
+#   kubectl apply -k deploy/platform/kubeflow-pipelines/namespaced
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # platform-agnostic, not the env/dev that the Kubeflow install page uses: at this tag env/dev
+  # sets every Kubeflow image to "master" and adds two deployments that only work on Google Cloud.
+  - github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=2.18.3
+patches:
+  # MySQL (run history, metadata) and SeaweedFS (pipeline files, step outputs) keep their data
+  # across a cluster rebuild. Upstream names no class, so they would get kind's default one,
+  # whose data is deleted with the cluster. The class is defined in infra/kind/storage-class.yaml.
+  - target:
+      kind: PersistentVolumeClaim
+    patch: |-
+      - op: add
+        path: /spec/storageClassName
+        value: retained
