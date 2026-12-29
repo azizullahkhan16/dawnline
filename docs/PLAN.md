@@ -113,7 +113,7 @@ The hours include this. Building alone was estimated at 90 hours; the extra 46 f
 ### Phase 0: setup and risk checks (14 h, was 8)
 Prove the risky parts work on this laptop before building on them.
 - Create the public GitHub repo and project skeleton (uv, linting, tests, pre-commit).
-- Give WSL 2 about 20 GB of memory and start Docker Desktop.
+- Start Docker Desktop and keep WSL 2's default memory limit (50% of the laptop's memory, about 16 GB). Raise it only if measurement shows a shortage: pods stuck in Pending, pods killed for memory, or the laptop slowing down badly.
 - Create a kind cluster with Kubernetes 1.32 or newer (KServe requires it).
 - Install Kubeflow Pipelines and run a sample pipeline.
 - Install KServe in Standard mode and serve a sample LightGBM model.
@@ -259,7 +259,7 @@ Prove the risky parts work on this laptop before building on them.
 | Risk | What we do |
 |---|---|
 | Docker Desktop licence. A paid plan is required for companies with 250+ employees or $10M+ revenue, and this is a company laptop. | Confirm with your employer. If not covered, run Docker Engine inside WSL 2 Ubuntu instead. |
-| Memory. 32 GB total, but only 9 GB was free when checked. No official sizing exists for Kubeflow or KServe. | Measure in Phase 0. Close other apps when the stack runs. Scale down what isn't in use. |
+| Memory. 32 GB total, but only 9 GB was free when checked. No official sizing exists for Kubeflow or KServe. | Start with WSL 2's default limit (about 16 GB) and measure after each tool is installed in Phase 0. Raise the limit only if needed. Close other apps when the stack runs. Scale down what isn't in use. |
 | Disk. 91 GB free on C:. | Keep data small, prune images. Move Docker's disk to D: (141 GB free) if needed. |
 | Kubeflow on Windows and kind | Phase 0 check, Airflow fallback. |
 | Open-Meteo historical access or limits change | Store everything we download. Fallback: train on actual weather and state the limitation. |

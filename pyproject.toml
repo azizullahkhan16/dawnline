@@ -24,11 +24,13 @@ dev = [
 ]
 
 [tool.ruff]
+# 100, not ruff's default 88: pandas chains and long config strings wrap less.
 line-length = 100
-target-version = "py312"
 
 [tool.ruff.lint]
+# Beyond ruff's defaults: all style errors (E), import order (I), common bug patterns (B), outdated syntax (UP).
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
+# Keeps a bare `pytest` from searching notebooks and data folders.
 testpaths = ["tests"]
