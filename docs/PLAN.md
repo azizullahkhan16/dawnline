@@ -37,14 +37,14 @@ This project is judged on the system, not on a record-breaking model. Many publi
 |---|---|---|---|
 | EIA-930 bulk files | Hourly demand, operator's demand forecast, generation, per balancing authority. One CSV per half-year, about 47 MB. | Free download, **no key or account**. Public domain. | Files for 2024 and 2026 return OK. The current file was updated on 27 Dec 2026. |
 | EIA API v2 | The same data, hour by hour | Free key by email. 5,000 rows per request. | Optional. Only needed if we want hourly instead of daily updates. |
-| Open-Meteo | Weather forecasts and history (temperature drives demand) | Free without a key for non-commercial use, up to 10,000 calls a day. Licence CC-BY 4.0, credit required. | Live, archive and historical-forecast endpoints all answered without a key. |
+| Open-Meteo | Weather forecasts and history (temperature drives demand) | Free without a key for non-commercial use, up to 10,000 calls a day. Licence CC-BY 4.0, credit required. | Live, archive, historical-forecast and previous-runs endpoints all answered without a key. |
 
 Two data rules that shape the design:
 
-- **Train on forecast weather, not actual weather.** At prediction time we only have a forecast. Open-Meteo keeps past forecasts from about 2022, and forecasts "as issued 1 to 7 days ahead" from January 2024. **To verify:** their pricing FAQ says historical APIs need a paid plan, but the endpoint answered without one.
+- **Train on forecast weather, not actual weather.** At prediction time we only have a forecast. Use Open-Meteo's Previous Runs API, which gives each hour's value as it was predicted 1 to 7 days before (`temperature_2m_previous_day1` and so on). Most models are kept from January 2024; only GFS temperature goes back to March 2021. Do not use the Historical Forecast API for this: it joins the first hours of each model run into one series, so it is close to actual weather, not a day-ahead forecast. Confirmed 30 December 2026: Open-Meteo's pricing table lists both APIs as included in the free non-commercial tier, and the FAQ line about needing a paid plan is about the paid Standard plan. Tested without a key: one year of 12 hourly series for one place answered, cost 31 of the 10,000 daily calls, and its data began on 19 January 2024.
 - **EIA revises past values.** Each download is stored unchanged with its date, so any training run can be reproduced.
 
-The region is chosen in Phase 1 after checking data quality for a few candidates.
+The region is ISNE (ISO New England), chosen on 30 December 2026 after checking data quality for five candidates. The reasons are in section 5.
 
 ## 4. Architecture
 
@@ -123,6 +123,7 @@ dawnline/
 ├── docs/                     plan, architecture, decision records
 ├── notebooks/                exploration only, numbered
 ├── src/dawnline/             all Python logic
+│   ├── config.py             settings read from environment variables
 │   ├── data/                 fetch and validate
 │   ├── features/
 │   ├── training/
@@ -160,6 +161,7 @@ Rules:
 - `infra/` creates the cluster; `deploy/` is what runs on it, and is the only folder Argo CD reads.
 - Folders under `deploy/platform/` are named after the tool, for example `kubeflow-pipelines/`, `seaweedfs/`, `postgresql/`. Each deploys into the namespace the table above gives for that tool, and has one Argo CD application in `deploy/apps/`.
 - A folder is created when its first file arrives. No empty placeholders.
+- Notebooks are committed without their outputs; the `nbstripout` commit hook removes them. The charts in the first notebook came to 511 KB, over the 500 KB limit on committed files, and they change on every run. What a notebook found is written in its text cells and in this plan.
 
 One departure from convention: Argo CD's best practices recommend a separate Git repository for Kubernetes config. Everything stays in one repo here because it is easier to follow and to show for a one-person project; a team would move `deploy/` to its own repo.
 
@@ -173,6 +175,10 @@ Each becomes a short decision record in the repo. These are good interview mater
 - **No Spark.** A half-year of data for all regions is 47 MB. pandas is enough, and saying why is a better answer than using Spark for show.
 - **No feature store at first.** Features here are time lags and weather, computed in one place. Feast 0.69 is a stretch goal, added only if a real need appears.
 - **Kubeflow over Airflow.** They were close in postings (29% and 24%). Kubeflow is ML-specific and Kubernetes-native. Airflow 3.4.1 is the fallback if Kubeflow is unstable on this laptop.
+- **One region, ISNE, with the region as a setting.** Decided 30 December 2026. `notebooks/01_explore_eia.ipynb` compared ERCO, PJM, NYIS, ISNE and CISO on EIA data for 2024 to 2026. ISNE (ISO New England) has 32 hours without demand out of 26,256, of which 24 are the last day, not yet filled by EIA; 8 hours repaired by EIA; no hour of zero demand (NYIS has 11); and an operator forecast for every hour, with an error of 2.81% that stays between 2.5% and 3.1% in each year, so it is a fair benchmark (CISO's is 8.11% and rising). ERCO was the alternative: the lowest operator error (2.10%), but a 48-hour outage in its data and 48 hours with no forecast. The region is read from the `DAWNLINE_REGION` environment variable in `src/dawnline/config.py` and defaults to ISNE, so no other code names a region. A second region is added there after its data has been checked the same way and its weather points chosen. That per-region work is the cost, not the volume: all 64 regions together are 1.6 million rows.
+- **Weather from the eight stations ISO New England used itself.** Decided 30 December 2026. Boston, Bridgeport, Burlington, Concord, Portland, Providence, Windsor Locks and Worcester: the airport stations behind ISO New England's own load forecast until it grew to 23 in July 2023. Each station goes to the model as its own inputs, so no weights are needed; ISO New England's published weights (in summer: Windsor Locks 0.277, Worcester 0.214, Boston 0.201, the other five under 0.09 each) are there if one regional value is wanted later. Five variables per station, the ones ISO New England reads: temperature, dew point, wind speed, cloud cover and solar radiation. Forecasts are downloaded as issued one day and two days before each hour. The two-day one always exists when tomorrow is forecast; the one-day one does not for tomorrow's later hours, and comparing the two is a Phase 1 experiment. Measured for one station and one year: 26 API calls for forecasts, 13 for actual weather, so all eight stations for three years are about 940 of the 10,000 daily calls. For 2024 the forecasts start on 19 January (one day ahead) and 20 January (two days ahead). `src/dawnline/data/weather.py` does the download.
+- **Raw data is downloaded as whole files into dated folders.** Decided 30 December 2026. Three ways to get EIA's demand were compared. EIA's six-month files need no account and take one request per half year, but each is about 47 MB because it holds every region. EIA's API returns one region, but needs a key that EIA sends to a registered email address, which is a manual step and a secret to keep. Downloading by hand in a browser cannot be repeated by a script. Chosen: the six-month files, so that anyone can run `python -m dawnline.data.eia` from a fresh clone. Every download is saved unchanged under `data/raw/<source>/<download date>/`, because a file's name does not fix its contents: on 30 December 2026 even the 2024 files had been modified the day before. A production system would more likely fetch only the new hours through the API on a schedule and keep versions in the object store; the daily ingest step in Phase 3 looks at this again. One trap, handled in the code: for a half year it has not published, EIA answers with a web page and status 200, not an error.
+- **Forecast at 10:00 Eastern, using demand up to yesterday.** Decided 30 December 2026. Each day at 10:00 a.m. Eastern the system forecasts all 24 hours of tomorrow. EIA's page says demand is "typically available one hour after the end of the operating hour", that each day is collected again at 7:00 a.m. the next day, and that yesterday's demand is typically available by 10:00 a.m. Eastern. So model inputs use demand no newer than yesterday, which for any hour of tomorrow means 48 hours earlier or older. Weather inputs are the forecast issued two days before each hour, which always exists at 10:00 a.m. Using this morning's hours too would probably be more accurate, but it depends on EIA's one-hour delay holding every day; not done. A test in `tests/features/test_build.py` replaces all demand that would not be known yet and checks that the inputs do not change.
 - **Accuracy is monitored with real outcomes, drift is the early warning.** Actual demand arrives the next day, so we can measure true error daily. Many use cases can't; this one can.
 - **Gateway API, not Ingress, in front of the models.** Decided 30 December 2026. KServe's Standard mode needs one or the other, and its docs recommend Gateway API; their Ingress example uses Istio, which is heavy for a laptop. Envoy Gateway is the implementation their example uses. KServe 0.21.0 lists Envoy Gateway 1.8.1, but 1.8 supports Kubernetes only up to 1.35 and reached end of life in November 2026, so we run 1.10.1, which supports our 1.36. Verified on the cluster on 30 December 2026: all three tools install, the gateway reports ready, and a sample LightGBM model answered a request sent through it. On the laptop the proxy's Service is ClusterIP and is reached by port-forward, because kind has no load balancer.
 - **Networking is its own layer, installed before the tools.** Decided 30 December 2026. cert-manager, Envoy Gateway and one shared gateway (`platform-gateway`) are installed by `scripts/networking.sh`, not by any tool's script. A tool that depends on them, KServe first, has its own script, which checks that the layer is ready and stops before changing anything if it is not; `networking.sh uninstall` in turn refuses while such a tool is installed. Reasons: the gateway and certificates are shared infrastructure that the Kubeflow, MLflow and Grafana pages can use later, and a tool started without them fails in confusing ways (KServe's controller hangs waiting for its certificate).
@@ -184,13 +190,13 @@ Each becomes a short decision record in the repo. These are good interview mater
 
 ## 6. Phases
 
-About 136 hours: 9 weeks at 15 hours. Each phase ends with something that works and a check that proves it.
+About 139 hours: a little over 9 weeks at 15 hours. Each phase ends with something that works and a check that proves it.
 
 The goal is to learn and experiment with the tools, not only to finish. So each phase also has:
 - **Learn:** what you should be able to explain afterwards, without notes.
 - **Experiments:** things to try beyond the minimum, to see how the tool behaves when something changes or breaks.
 
-The hours include this. Building alone was estimated at 90 hours; the extra 46 for learning is an estimate and will vary by tool. The experiments are suggestions: the exact commands are checked online when we reach each one, and you can skip, swap or add any. Write a short note in the notes repo after each experiment (what you did, what happened, why). Those notes become the interview stories.
+The hours include this. Building alone was estimated at 90 hours; the extra 49 for learning is an estimate and will vary by tool. The experiments are suggestions: the exact commands are checked online when we reach each one, and you can skip, swap or add any. Write a short note in the notes repo after each experiment (what you did, what happened, why). Those notes become the interview stories.
 
 ### Phase 0: setup and risk checks (14 h, was 8)
 Prove the risky parts work on this laptop before building on them.
@@ -200,7 +206,7 @@ Prove the risky parts work on this laptop before building on them.
 - Install Kubeflow Pipelines and run a sample pipeline.
 - Install KServe in Standard mode and serve a sample LightGBM model.
 - Measure memory with everything running. Measured 30 December 2026, idle, with Kubeflow Pipelines, cert-manager, Envoy Gateway, KServe and one sample model: control-plane node 2.1 GB, worker node 2.6 GB, of the 15.4 GB Docker has. No pipeline was running at the time.
-- Confirm the Open-Meteo historical forecast access question.
+- Confirm the Open-Meteo historical forecast access question. Confirmed 30 December 2026: free for non-commercial use without a key; details under "Train on forecast weather" above.
 
 **Learn:**
 - How kind runs Kubernetes nodes as Docker containers, and how WSL 2 limits the memory Docker can use.
@@ -216,26 +222,40 @@ Prove the risky parts work on this laptop before building on them.
 
 **Done when:** both sample workloads run, memory use is written down, and each "to verify" item is answered. **If Kubeflow isn't stable after about two days, write down what failed and why, then switch to Airflow.** Understanding the failure is part of the learning, so this limit is looser than a pure build would need.
 
-### Phase 1: business case, data, first model (22 h, was 16)
+### Phase 1: business case, data, first model (25 h, was 16)
 - Write the one-page problem statement and cost model.
-- Download EIA history and weather. Pick the region.
-- Write data checks (ranges, gaps, duplicates, time zones).
-- Build features: hour, weekday, holidays, demand lags, forecast temperature.
+- Download EIA history and weather. Pick the region. Picked 30 December 2026: ISNE. EIA history and weather for 2024 to 2026 are downloaded: 48 weather files, every station complete from 1 January 2024 to 29 December 2026 apart from the forecasts' late start in January 2024.
+- Write data checks (ranges, gaps, duplicates, time zones). Written 30 December 2026 in `src/dawnline/data/checks.py`, with Pandera 0.37.1; the demand and both weather downloads pass.
+- Build features: hour, weekday, holidays, demand lags, forecast temperature. Written 30 December 2026 in `src/dawnline/features/build.py`: 51 inputs in three groups (5 calendar, 6 past demand, 40 weather).
 - Measure the two baselines, then train LightGBM with time-ordered validation (never random splits).
+- Analyse the features once the first model exists, then choose the set to keep. Added 30 December 2026. The first set was picked from knowledge of the problem; this step checks it against the error.
+  - Three views, cheapest first: LightGBM's own importance, permutation importance (shuffle a feature and see how much the error grows), and removing features and training again.
+  - LightGBM's own importance is a first look only. scikit-learn's guide calls this kind of importance "strongly biased" and says it can rate features highly that do not help on new data.
+  - Weather is analysed in groups: one station's five columns together, or one variable across all eight stations. The same guide says that when two features are correlated and one is shuffled, the model still reads the other, so both look unimportant. Our eight stations are near each other.
+  - Every choice is judged on a validation period that is separate from the final held-out period. The held-out period is used once, for the results table; choosing features on it would make its score too good. The split is designed together with the first model.
+  - The smallest set whose error is close to the full set's is kept, because every kept feature is also watched for drift in Phase 5. How close is decided when the numbers are in.
 - Track every run in MLflow (local for now).
 
 **Learn:**
 - Why time series needs time-ordered validation, and what data leakage looks like.
 - What MAPE measures and where it misleads.
+- Three ways to ask which features matter, why they can disagree, and why correlated features hide each other.
+- Why features are chosen on a validation period and not on the held-out one.
 - What MLflow records for a run: parameters, metrics, files, and the model itself.
 
 **Experiments:**
 - Train once with a random split and once with a time-ordered split. Compare the scores to see leakage with your own eyes.
 - Remove the lag features, then the weather features. See which loss hurts accuracy more.
 - Train on actual weather, then on forecast weather. Compare the error on the held-out period.
+- Train on the forecast issued two days ahead, then on the one issued one day ahead. See what the safer choice costs in accuracy.
+- Print LightGBM's importance two ways: by how often a feature is used ("split") and by how much it reduced the error ("gain"). See where the two lists disagree.
+- Shuffle Boston's temperature alone, then the temperature of all eight stations together. Compare how much the validation error grows, to see correlated features hide each other.
+- Train with Boston's station only, then with all eight. See what the other seven add.
+- Add one candidate feature at a time, for example the temperature 24 hours earlier or the average temperature across the stations. Keep it only if the validation error improves.
+- Optional: for the worst-forecast day, ask LightGBM how much each feature pushed each prediction (`pred_contrib`, which needs no extra package), to see which input misled the model.
 - Compare several runs in the MLflow screen, and register one model by hand to see what the registry stores.
 
-**Done when:** there is a results table of baselines and model on a held-out period, and the accuracy target is written down.
+**Done when:** there is a results table of baselines and model on a held-out period, the kept feature set is written down with the reason for it, and the accuracy target is written down.
 
 ### Phase 2: platform as code and CI/CD (24 h, was 16)
 - Terraform creates the cluster and installs Argo CD.
@@ -389,7 +409,11 @@ Namespaces: [Kubernetes namespaces](https://kubernetes.io/docs/concepts/overview
 
 Repository layout: [Python src layout](https://packaging.python.org/en/latest/discussions/src-layout-vs-flat-layout/), [pytest good practices](https://docs.pytest.org/en/stable/explanation/goodpractices.html), [Cookiecutter Data Science](https://cookiecutter-data-science.drivendata.org/), [GitHub workflows](https://docs.github.com/en/actions/writing-workflows/about-workflows), [Terraform module structure](https://developer.hashicorp.com/terraform/language/modules/develop/structure), [Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/), [Argo CD best practices](https://argo-cd.readthedocs.io/en/stable/user-guide/best_practices/), [Argo CD cluster bootstrapping](https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-bootstrapping/)
 
-Data: [EIA open data documentation](https://www.eia.gov/opendata/documentation.php), [EIA FAQ](https://www.eia.gov/opendata/faqs.php), [EIA reuse terms](https://www.eia.gov/about/copyrights_reuse.php), [Open-Meteo terms](https://open-meteo.com/en/terms), [Open-Meteo historical forecast API](https://open-meteo.com/en/docs/historical-forecast-api), [Open-Meteo pricing](https://open-meteo.com/en/pricing)
+Data: [About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html) (publishing times, hour-ending time stamps), [Open-Meteo terms](https://open-meteo.com/en/terms) (free API for non-commercial use, call limits), [Open-Meteo licence](https://open-meteo.com/en/licence) (credit wording), [US federal holidays, OPM](https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/), [EIA open data documentation](https://www.eia.gov/opendata/documentation.php), [EIA FAQ](https://www.eia.gov/opendata/faqs.php), [EIA reuse terms](https://www.eia.gov/about/copyrights_reuse.php), [Open-Meteo terms](https://open-meteo.com/en/terms), [Open-Meteo historical forecast API](https://open-meteo.com/en/docs/historical-forecast-api), [Open-Meteo previous runs API](https://open-meteo.com/en/docs/previous-runs-api), [Open-Meteo pricing](https://open-meteo.com/en/pricing)
+
+Feature analysis (read 30 Dec 2026): [scikit-learn, permutation feature importance](https://scikit-learn.org/stable/modules/permutation_importance.html) (bias of tree importance, correlated features, use of a held-out set), [LightGBM Booster API](https://lightgbm.readthedocs.io/en/latest/pythonapi/lightgbm.Booster.html) (`split` and `gain` importance, `pred_contrib`).
+
+Weather stations (read 30 Dec 2026): [ISO New England, Long-Term Load Forecast Methodology Overview, 2019](https://www.iso-ne.com/static-assets/documents/2019/09/p1_load_forecast_methodology.pdf) (slide 32: the eight stations and their weights), [ISO New England, Expanded Weather Analytics, 2023](https://www.iso-ne.com/static-assets/documents/2023/08/a06_expanded_weather_analytics.pdf) (variables, and the move to 23 stations), [National Weather Service station list](https://api.weather.gov/stations/KBOS) (coordinates)
 
 Accuracy benchmarks (individual projects, not peer-reviewed): [electricity-demand-forecasting](https://github.com/brianravelo28/electricity-demand-forecasting), [beat-the-grid](https://github.com/MaxListon/beat-the-grid), [balancing-authority](https://github.com/Jeneidi/balancing-authority), [gridpulse](https://github.com/adwitiyashukla/gridpulse)
 

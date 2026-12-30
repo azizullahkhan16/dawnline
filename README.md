@@ -19,7 +19,8 @@ repository today.
 | Kubeflow Pipelines 2.18.3 | Working |
 | Networking layer: cert-manager and one shared gateway (Envoy Gateway) | Working |
 | KServe 0.21.0, ready to serve models | Working |
-| Data, features and the first model | Planned |
+| Data download, data checks and model inputs for ISO New England | Working |
+| First model and baselines | Planned |
 | Argo CD, MLflow, shared object storage, CI/CD | Planned |
 | Monitoring and automated retraining | Planned |
 
@@ -65,6 +66,7 @@ A diagram with numbered steps is in `docs/architecture.html`; open it in a brows
 | [kubectl](https://kubernetes.io/docs/tasks/tools/) | 1.35 to 1.37 | The cluster runs Kubernetes 1.36.4 |
 | Git | any recent | kubectl uses it to download the Kubeflow manifests |
 | Bash | 3.2 or newer | The Bash that macOS ships is enough. On Windows, use Git Bash |
+| [uv](https://docs.astral.sh/uv/) | Tested with 0.14.0 | Only for the data steps and development. It installs Python 3.12 itself |
 
 The cluster also needs internet access, to download images.
 
@@ -166,6 +168,71 @@ docker volume rm dawnline-data
 
 The volume is also lost if Docker's own data is reset or Docker is uninstalled.
 
+## Get the data and build the model inputs
+
+This part needs no cluster: only uv, internet access and about 320 MB of free disk. Run every
+command from the repository's root folder. The files go to `data/`, which Git ignores.
+
+Tested on Windows 11 only, for the default region (ISO New England, code `ISNE`) and the dates
+shown, with the downloads made on 30 December 2026. The code is plain Python, but these steps
+have not been run on macOS or Linux.
+
+1. Install Python and the packages.
+
+   ```bash
+   uv sync
+   ```
+
+2. Download hourly demand from the US Energy Information Administration. No account is needed.
+   EIA publishes one file per half year, each about 47 MB because it holds every US region, so
+   these dates fetch six files, about 280 MB.
+
+   ```bash
+   uv run python -m dawnline.data.eia --start 2024-01-01 --end 2026-12-29
+   ```
+
+3. Download weather for the region's eight weather stations from Open-Meteo: 48 requests,
+   22 MB. It pauses four seconds after each request to stay inside the free limit, so it takes
+   about eight minutes (worked out from single requests; the whole run was not timed).
+
+   ```bash
+   uv run python -m dawnline.data.weather --start 2024-01-01 --end 2026-12-29
+   ```
+
+   - Open-Meteo's free API is for non-commercial use only and allows 10,000 calls a day. It
+     counts a long request as several calls, and this download counts as about 940.
+   - Open-Meteo keeps earlier forecasts from January 2024 only, so an earlier `--start` gives
+     demand with no forecast weather beside it.
+   - An `--end` of yesterday worked. Whether today's date works was not tested.
+
+   If either download stops halfway, run the same command again: files already saved are kept.
+   Each download goes into a folder named after today's date, such as
+   `data/raw/eia930/2026-12-30/`, and the next steps read the newest folder of each source.
+
+4. Check the downloads. It prints `PASS` or `FAIL` for demand, forecast weather and actual
+   weather, with the rule that was broken, and takes about ten seconds.
+
+   ```bash
+   uv run python -m dawnline.data.checks
+   ```
+
+5. Join demand and weather into one table with a row per hour. It runs the same checks first
+   and stops if one fails. Output: `data/interim/ISNE/hourly.parquet`.
+
+   ```bash
+   uv run python -m dawnline.data.hourly
+   ```
+
+6. Build the model inputs: calendar, past demand and forecast weather for each hour, 51
+   columns. Output: `data/processed/ISNE/features.parquet`.
+
+   ```bash
+   uv run python -m dawnline.features.build
+   ```
+
+The region is read from the environment variable `DAWNLINE_REGION`. Only `ISNE` is defined so
+far, in `src/dawnline/config.py`; no other region has been tried.
+
 ## Repository layout
 
 Folders are added as their first file arrives. The full planned layout is in
@@ -174,6 +241,7 @@ Folders are added as their first file arrives. The full planned layout is in
 ```
 dawnline/
 ├── docs/                 plan and architecture
+├── notebooks/            data exploration, committed without outputs
 ├── infra/kind/           cluster config and the storage class
 ├── deploy/platform/      what runs on the cluster, one folder per tool
 ├── scripts/              Bash helpers for setup
@@ -217,7 +285,9 @@ uv run pre-commit install
 
 - **Electricity demand:** [EIA-930 hourly grid data](https://www.eia.gov/electricity/gridmonitor/)
   from the US Energy Information Administration. Public domain.
-- **Weather:** [Open-Meteo](https://open-meteo.com/). Licensed CC BY 4.0.
+- **Weather:** [Weather data by Open-Meteo.com](https://open-meteo.com/), licensed
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The files are saved as downloaded;
+  the project joins them to the demand data without changing the values.
 
 ## Licence
 
