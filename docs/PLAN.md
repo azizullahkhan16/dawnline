@@ -223,7 +223,7 @@ Prove the risky parts work on this laptop before building on them.
 ### Phase 1: business case, data, first model (22 h, was 16)
 - Write the one-page problem statement and cost model.
 - Download EIA history and weather. Pick the region. Picked 30 December 2026: ISNE. EIA history and weather for 2024 to 2026 are downloaded: 48 weather files, every station complete from 1 January 2024 to 29 December 2026 apart from the forecasts' late start in January 2024.
-- Write data checks (ranges, gaps, duplicates, time zones).
+- Write data checks (ranges, gaps, duplicates, time zones). Written 30 December 2026 in `src/dawnline/data/checks.py`, with Pandera 0.37.1; the demand and both weather downloads pass.
 - Build features: hour, weekday, holidays, demand lags, forecast temperature.
 - Measure the two baselines, then train LightGBM with time-ordered validation (never random splits).
 - Track every run in MLflow (local for now).

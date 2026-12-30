@@ -1,6 +1,7 @@
 """Download hourly weather for the region's stations from Open-Meteo, saved exactly as returned."""
 
 import argparse
+import json
 import logging
 import time
 import urllib.error
@@ -11,9 +12,14 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+import pandas as pd
+
 from dawnline.config import Region, WeatherStation, current_region
+from dawnline.data.snapshots import RAW_DIR
 
 logger = logging.getLogger(__name__)
+
+SOURCE = "openmeteo"
 
 # What ISO New England's own load forecast reads at each station: temperature, dew point, wind
 # speed and cloud cover, plus the irradiance it added in 2023 (ISO-NE, "Expanded Weather
@@ -39,22 +45,26 @@ class Dataset:
     name: str
     endpoint: str
     hourly_series: tuple[str, ...]
+    history_starts_empty: bool
 
 
 # Each hour as it was predicted some days earlier. Open-Meteo's similarly named Historical
 # Forecast API is not that: it joins the first hours of every model run, so it is close to
-# actual weather and would leak it into training.
+# actual weather and would leak it into training. Open-Meteo keeps most models' earlier
+# predictions from January 2024 only, so hours before that come back empty.
 FORECAST = Dataset(
     name="forecast",
     endpoint="https://previous-runs-api.open-meteo.com/v1/forecast",
     hourly_series=tuple(
         f"{variable}_previous_day{lead}" for variable in VARIABLES for lead in FORECAST_LEAD_DAYS
     ),
+    history_starts_empty=True,
 )
 ACTUAL = Dataset(
     name="actual",
     endpoint="https://archive-api.open-meteo.com/v1/archive",
     hourly_series=VARIABLES,
+    history_starts_empty=False,
 )
 
 REQUEST_TIMEOUT_SECONDS = 120
@@ -131,6 +141,25 @@ def download_weather(
     return saved
 
 
+def load_weather(snapshot_dir: Path, dataset: Dataset, region: Region) -> pd.DataFrame:
+    """One row per station and hour, oldest first; `utc_time` is UTC; units are C, km/h, %, W/m2."""
+    frames = []
+    for station in region.weather_stations:
+        for path in sorted((snapshot_dir / dataset.name).glob(f"{station.code}_*.json")):
+            hourly = pd.DataFrame(json.loads(path.read_text())["hourly"])
+            hourly.insert(0, "station", station.code)
+            frames.append(hourly)
+    if not frames:
+        raise FileNotFoundError(f"No {dataset.name} files for {region.code} in {snapshot_dir}")
+    weather = pd.concat(frames, ignore_index=True).rename(columns={"time": "utc_time"})
+    weather["utc_time"] = pd.to_datetime(weather["utc_time"], utc=True)
+    # Cloud cover arrives as whole numbers, so without this its type would depend on whether a
+    # file happens to hold an empty value.
+    series = list(dataset.hourly_series)
+    weather[series] = weather[series].astype("float64")
+    return weather.sort_values(["station", "utc_time"], ignore_index=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--start", type=date.fromisoformat, required=True, help="first UTC day")
@@ -140,7 +169,7 @@ def main() -> None:
         type=Path,
         # A folder per download date, as for the EIA files, so a training run can name exactly
         # the data it used.
-        default=Path("data/raw/openmeteo") / date.today().isoformat(),
+        default=RAW_DIR / SOURCE / date.today().isoformat(),
         help="where the files go, relative to the folder the command is run from",
     )
     args = parser.parse_args()

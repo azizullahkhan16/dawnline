@@ -26,6 +26,7 @@ class Region:
     code: str
     name: str
     time_zone: str
+    plausible_demand_mw: tuple[float, float]
     weather_stations: tuple[WeatherStation, ...]
 
 
@@ -40,6 +41,10 @@ REGIONS = {
             # Checked against the EIA files: their local-time column equals the UTC column
             # converted to America/New_York for every ISNE row from 2024 to 2026.
             time_zone="America/New_York",
+            # Wider than anything on record, so a value outside it is a bad reading. The EIA
+            # files for 2024 to 2026 run from 5,140 MW (forecast) to 25,898 MW, and the all-time
+            # peak is 28,130 MW on 2 August 2006 (iso-ne.com/about/key-stats).
+            plausible_demand_mw=(3_000, 30_000),
             # The eight stations ISO New England's own load forecast used until it grew to 23
             # in 2023 (ISO-NE, "Long-Term Load Forecast Methodology Overview", 27 September
             # 2019, slide 32). Coordinates are from the US National Weather Service station
