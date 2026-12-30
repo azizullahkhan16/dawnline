@@ -21,7 +21,8 @@ repository today.
 | KServe 0.21.0, ready to serve models | Working |
 | Data download, data checks and model inputs for ISO New England | Working |
 | Baselines scored on a held-out year | Working |
-| First model | Planned |
+| First LightGBM model, with runs recorded in MLflow on the laptop | Working |
+| Feature analysis, experiments and the final held-out score | Planned |
 | Argo CD, MLflow, shared object storage, CI/CD | Planned |
 | Monitoring and automated retraining | Planned |
 
@@ -242,6 +243,37 @@ have not been run on macOS or Linux.
    With the downloads above, on 2026 the operator's forecast is 3.15% off on average and
    "same hour last week" is 10.88% off.
 
+8. Train the model and record the run in MLflow. It trains once for each quarter of 2025, on
+   the days before that quarter, and prints the model's error beside the two baselines. It
+   also saves a model trained on every day before 2026.
+
+   ```bash
+   uv run python -m dawnline.training.train --run-name "first model"
+   ```
+
+   - With the downloads above, the model is 5.11% off on average across the four quarters.
+   - It takes about 40 seconds, most of it MLflow starting up. The training itself takes
+     about 4 seconds.
+   - It creates `mlflow.db` and `mlruns/` in the root folder. Git ignores both.
+   - Two switches are for experiments. `--drop-group weather` leaves a group of inputs out
+     (`calendar`, `demand` or `weather`; repeat it to leave out more). `--weather-source actual`
+     or `--weather-source forecast_1_day_ahead` fills the weather inputs from another source.
+     Neither of those two could be known in time for a real forecast, so their features are
+     built in memory from the hourly table and never saved. Each run's switches are recorded
+     in MLflow.
+   - 2026 is scored only when `--held-out` is added. Use that once, after every choice about
+     the model has been made; a choice made on those days would make their score too good.
+   - MLflow prints a hint about integer columns and missing values. It concerns the calendar
+     inputs, which are never missing, so it can be ignored.
+
+9. Compare runs in the MLflow screen at http://127.0.0.1:5000. Start it from the root folder,
+   because it reads the `mlflow.db` in the folder it is started from. It runs until you press
+   Ctrl+C. If port 5000 is taken, add `--port` with another number.
+
+   ```bash
+   uv run mlflow ui
+   ```
+
 The region is read from the environment variable `DAWNLINE_REGION`. Only `ISNE` is defined so
 far, in `src/dawnline/config.py`; no other region has been tried.
 
@@ -277,6 +309,10 @@ uv run pre-commit install
   volumes under `/var/lib/docker/volumes`. Change the `hostPath` there to match your setup.
 - **Kubeflow Pipelines storage:** it currently uses the MySQL and SeaweedFS that ship with it. A
   shared object store replaces the bundled one in a later phase.
+- **LightGBM security advisory:** LightGBM 4.7.0, the newest release, has an open advisory
+  ([CVE-2026-92786](https://github.com/advisories/GHSA-fhjh-xqqj-cjf5)) with no fixed version:
+  a model file crafted by an attacker can corrupt memory. This project only loads models it
+  trained itself. Do not load a LightGBM model file from a source you do not trust.
 - **The gateway is local only:** kind has no load balancer, so the gateway is reached with a
   port-forward, over HTTP, and models are told apart by the `Host` header. In a cloud it would
   get a real address and DNS names.
