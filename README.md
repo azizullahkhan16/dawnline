@@ -18,7 +18,7 @@ repository today.
 | Local Kubernetes cluster with storage that survives a rebuild | Working |
 | Kubeflow Pipelines 2.18.3 | Working |
 | Networking layer: cert-manager and one shared gateway (Envoy Gateway) | Working |
-| KServe 0.21.0, serving a sample model | Working |
+| KServe 0.21.0, ready to serve models | Working |
 | Data, features and the first model | Planned |
 | Argo CD, MLflow, shared object storage, CI/CD | Planned |
 | Monitoring and automated retraining | Planned |
@@ -66,7 +66,7 @@ A diagram with numbered steps is in `docs/architecture.html`; open it in a brows
 | Git | any recent | kubectl uses it to download the Kubeflow manifests |
 | Bash | 3.2 or newer | The Bash that macOS ships is enough. On Windows, use Git Bash |
 
-The cluster also needs internet access, to download images and the sample model.
+The cluster also needs internet access, to download images.
 
 Tested on Windows 11 with Docker Desktop and Git Bash. The cluster and Kubeflow scripts are also
 checked on Bash 3.2, but the full setup has not been run on macOS or Linux yet; see
@@ -118,34 +118,16 @@ pipelines that come preloaded. The command keeps running until you press Ctrl+C.
 ./scripts/kubeflow-pipelines.sh ui
 ```
 
-**Model serving.** Serve the sample model, a LightGBM classifier from KServe's docs. It is ready
-when `READY` shows `True`, a few minutes the first time.
+**Model serving.** No model is served yet; the project's own model arrives in a later phase.
+Until then, check that the gateway and KServe are ready:
 
 ```bash
-kubectl apply -k deploy/platform/kserve/sample
-kubectl get inferenceservice -n kserve-sample -w
+./scripts/networking.sh status
+./scripts/kserve.sh status
 ```
 
-In a second terminal, open the gateway at http://localhost:8081 and leave it running:
-
-```bash
-./scripts/networking.sh forward
-```
-
-Send a request. The gateway picks the model by host name, so the `Host` header is required.
-
-```bash
-curl -H "Host: lightgbm-iris-kserve-sample.example.com" -H "Content-Type: application/json" \
-  -d @deploy/platform/kserve/sample/iris-input-v2.json \
-  http://localhost:8081/v2/models/lightgbm-iris/infer
-```
-
-The answer is JSON with `"model_name":"lightgbm-iris"` and six probabilities, three for each of
-the two flowers in the request. Remove the sample with:
-
-```bash
-kubectl delete -k deploy/platform/kserve/sample
-```
+The gateway `platform-gateway` should show `True` under `PROGRAMMED`, and the deployment
+`kserve-controller-manager` should show `1/1`.
 
 ## Everyday commands
 
@@ -158,6 +140,7 @@ kubectl delete -k deploy/platform/kserve/sample
 | `./scripts/kubeflow-pipelines.sh status` | Deployments, volume claims and pods that are not ready |
 | `./scripts/kubeflow-pipelines.sh uninstall` | Removes Kubeflow Pipelines, keeps its data |
 | `./scripts/networking.sh status` | cert-manager, Envoy Gateway, the gateway and the routes attached to it |
+| `./scripts/networking.sh forward` | Opens the gateway at http://localhost:8081, where served models are reached |
 | `./scripts/networking.sh uninstall` | Removes the networking layer; refuses while KServe is installed |
 | `./scripts/kserve.sh status` | KServe's controller and every served model |
 | `./scripts/kserve.sh uninstall` | Removes KServe and every served model, keeps the networking layer |
