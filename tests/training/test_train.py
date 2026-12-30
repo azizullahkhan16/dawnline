@@ -2,7 +2,7 @@ import mlflow
 import pandas as pd
 import pytest
 
-from dawnline.features.build import WEATHER_INPUT_VARIABLES
+from dawnline.features.build import feature_groups
 from dawnline.training import train
 from dawnline.training.split import validation_folds
 
@@ -37,9 +37,8 @@ def test_a_dropped_group_is_not_given_to_the_model(features, region):
 
     model = train.fit(fold.train, without_weather)
 
-    every_input = train.model_inputs(region)
-    assert len(without_weather) == len(every_input) - len(WEATHER_INPUT_VARIABLES)
-    assert not [name for name in model.feature_name() if name.startswith("AAA_")]
+    groups = feature_groups(region)
+    assert model.feature_name() == groups["calendar"] + groups["demand"]
 
 
 def test_inputs_whose_name_matches_a_pattern_are_left_out(region):

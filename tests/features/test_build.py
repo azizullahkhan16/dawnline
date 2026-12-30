@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -8,6 +10,7 @@ from dawnline.features.build import (
     DEMAND_LAG_HOURS,
     NEWEST_DEMAND_LAG_HOURS,
     OPERATOR_FORECAST,
+    REGION_TEMPERATURE_MEAN,
     SEASONAL_NAIVE,
     TARGET,
     WEATHER_INPUT_VARIABLES,
@@ -110,14 +113,47 @@ def test_weather_columns_keep_their_names_whatever_the_source(source, value):
     features = build_features(hourly_table(days=3), REGION, weather_source=source)
 
     weather_columns = feature_groups(REGION)["weather"]
-    assert weather_columns == [f"AAA_{variable}" for variable in WEATHER_INPUT_VARIABLES]
-    assert (features[weather_columns] == value).all(axis=None)
+    assert weather_columns == [
+        *(f"AAA_{variable}" for variable in WEATHER_INPUT_VARIABLES),
+        REGION_TEMPERATURE_MEAN,
+    ]
+    # The recent mean is empty until a full day of weather is behind it.
+    assert (features[weather_columns].dropna() == value).all(axis=None)
+    assert len(features[weather_columns].dropna()) == 2 * 24 + 1
 
 
 def test_the_default_weather_is_the_forecast_from_two_days_ahead():
     features = build_features(hourly_table(days=3), REGION)
 
-    assert (features[feature_groups(REGION)["weather"]] == 2.0).all(axis=None)
+    assert (features[feature_groups(REGION)["weather"]].dropna() == 2.0).all(axis=None)
+
+
+def test_recent_mean_temperature_averages_the_stations_over_the_24_hours_ending_at_the_hour():
+    table = hourly_table(days=3)
+    hour_number = np.arange(len(table), dtype="float64")
+    for variable in WEATHER_INPUT_VARIABLES:
+        table[f"BBB_{variable}_previous_day2"] = 0.0
+    table["AAA_temperature_2m_previous_day2"] = hour_number
+    table["BBB_temperature_2m_previous_day2"] = hour_number + 10
+    place_b = WeatherStation("BBB", "Place B", 42.0, -71.0)
+    two_stations = replace(REGION, weather_stations=(*REGION.weather_stations, place_b))
+
+    recent_mean = build_features(table, two_stations)[REGION_TEMPERATURE_MEAN]
+
+    assert recent_mean.iloc[:23].isna().all()
+    # Hours 0 to 23 average 11.5, and the two stations are 0 and 10 above the hour number.
+    assert recent_mean.iloc[23] == 11.5 + 5
+    assert recent_mean.iloc[-1] == hour_number[-1] - 11.5 + 5
+
+
+def test_a_missing_hour_empties_the_recent_mean_until_24_full_hours_are_behind_it():
+    table = hourly_table(days=3).drop(index=30).reset_index(drop=True)
+
+    recent_mean = build_features(table, REGION)[REGION_TEMPERATURE_MEAN]
+
+    # Row 30 is now hour 31. Hours 31 to 53 have hour 30 inside their last 24 hours.
+    assert recent_mean.iloc[30:53].isna().all()
+    assert recent_mean.iloc[[29, 53]].notna().all()
 
 
 def test_the_table_has_labels_then_every_input_and_nothing_else():

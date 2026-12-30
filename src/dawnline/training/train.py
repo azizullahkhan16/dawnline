@@ -30,8 +30,9 @@ MODEL_FORECAST = "model_forecast_mw"
 
 # The six settings from learning_rate to lambda_l2, and NUM_BOOST_ROUND below, are the best
 # of 50 trials of `python -m dawnline.training.tune` on 30 December 2026, rounded. On the
-# 2025 validation quarters they score 4.51% against 5.01% for LightGBM's defaults
-# (docs/PLAN.md, Phase 1). The tuning command starts its next search from them.
+# 2025 validation quarters, with the 31 inputs of that day, they scored 4.51% against
+# 5.01% for LightGBM's defaults (docs/PLAN.md, Phase 1). The tuning command starts its
+# next search from them.
 PARAMS = {
     "objective": "regression",
     "learning_rate": 0.07,

@@ -23,7 +23,7 @@ repository today.
 | Baselines scored on a held-out year | Working |
 | First LightGBM model, with runs recorded in MLflow on the laptop | Working |
 | Feature analysis: which inputs the model relies on | Working |
-| Inputs trimmed to 31 and model settings tuned with Optuna | Working |
+| Inputs chosen (32) and model settings tuned with Optuna | Working |
 | The final held-out score and the accuracy target | Planned |
 | Argo CD, MLflow, shared object storage, CI/CD | Planned |
 | Monitoring and automated retraining | Planned |
@@ -227,9 +227,14 @@ have not been run on macOS or Linux.
    uv run python -m dawnline.data.hourly
    ```
 
-6. Build the model inputs: calendar, past demand and forecast weather for each hour, 31
-   columns. Output: `data/processed/ISNE/features.parquet`. Wind speed and cloud cover are
-   downloaded but are not inputs: models trained without them were as accurate.
+6. Build the model inputs: calendar, past demand and forecast weather for each hour, 32
+   columns. Output: `data/processed/ISNE/features.parquet`.
+
+   - Wind speed and cloud cover are downloaded but are not inputs: models trained without
+     them were as accurate.
+   - One input is worked out from the others: the region's average temperature over the
+     24 hours ending at each hour. Of 25 such candidates tried, it alone lowered the
+     error enough to keep.
 
    ```bash
    uv run python -m dawnline.features.build
@@ -254,7 +259,7 @@ have not been run on macOS or Linux.
    uv run python -m dawnline.training.train --run-name "first model"
    ```
 
-   - With the downloads above, the model is 4.51% off on average across the four quarters.
+   - With the downloads above, the model is 4.10% off on average across the four quarters.
    - It takes about 40 seconds.
    - MLflow draws a "Downloading artifacts" progress bar while it saves the model. It is
      reading the files it has just written; nothing comes from the internet.

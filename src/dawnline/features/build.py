@@ -36,6 +36,13 @@ CALENDAR_FEATURES = ["hour", "weekday", "month", "day_of_year", "is_holiday"]
 # downloads keep them, so they can be tried again.
 WEATHER_INPUT_VARIABLES = ("temperature_2m", "dew_point_2m", "shortwave_radiation")
 
+# Buildings warm up and cool down slowly, so demand follows the temperature of the last
+# day, not only of the hour. Of 25 candidate features tried on the 2025 validation
+# quarters, this one alone passed the rule for adding an input: it took the error from
+# 4.51% to 4.10% (docs/PLAN.md, Phase 1).
+REGION_TEMPERATURE_MEAN_HOURS = 24
+REGION_TEMPERATURE_MEAN = f"region_temperature_mean_{REGION_TEMPERATURE_MEAN_HOURS}h"
+
 # The weather columns have the same names whichever source fills them, so models trained on
 # different sources take the same inputs. Only the 2-day forecast always exists at 10:00 the day
 # before; the other two are for the Phase 1 experiments and could not feed a real forecast.
@@ -66,7 +73,8 @@ def feature_groups(region: Region) -> dict[str, list[str]]:
             f"{station.code}_{variable}"
             for station in region.weather_stations
             for variable in WEATHER_INPUT_VARIABLES
-        ],
+        ]
+        + [REGION_TEMPERATURE_MEAN],
     }
 
 
@@ -102,14 +110,25 @@ def demand_features(hourly: pd.DataFrame) -> pd.DataFrame:
 
 
 def weather_features(hourly: pd.DataFrame, region: Region, source: str) -> pd.DataFrame:
-    """Every station's weather from one source, in columns named `<station>_<variable>`."""
+    """Each station's weather from one source, plus the region's recent mean temperature (°C)."""
     suffix = WEATHER_SOURCE_SUFFIXES[source]
     generic_names = {
         f"{station.code}_{variable}{suffix}": f"{station.code}_{variable}"
         for station in region.weather_stations
         for variable in WEATHER_INPUT_VARIABLES
     }
-    return hourly[list(generic_names)].rename(columns=generic_names)
+    stations = hourly[list(generic_names)].rename(columns=generic_names)
+    region_temperature = stations[
+        [f"{station.code}_temperature_2m" for station in region.weather_stations]
+    ].mean(axis=1)
+    # The window is measured in time, not in rows, and must be full: a missing hour then
+    # leaves the mean empty instead of quietly averaging hours from further back.
+    recent_mean = (
+        region_temperature.set_axis(hourly["utc_end"])
+        .rolling(f"{REGION_TEMPERATURE_MEAN_HOURS}h", min_periods=REGION_TEMPERATURE_MEAN_HOURS)
+        .mean()
+    )
+    return stations.assign(**{REGION_TEMPERATURE_MEAN: recent_mean.to_numpy()})
 
 
 def build_features(
