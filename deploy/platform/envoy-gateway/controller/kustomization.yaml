@@ -1,0 +1,15 @@
+# Envoy Gateway, step 1 of 2: the Gateway API resource types (CRDs) and the controller.
+# Step 2 is ../gateway, which needs the CRDs to exist first. Part of the networking layer,
+# installed by scripts/networking.sh.
+#
+# Apply with --server-side, as Envoy Gateway's install guide does. A normal apply stores a copy
+# of each object in an annotation, Kubernetes caps annotations at 262144 bytes, and three CRDs
+# in this file are larger (the biggest is 681 KB).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # 1.10, not the 1.8.1 that KServe 0.21.0 lists: 1.8 supports Kubernetes only up to 1.35 and
+  # reached end of life in November 2026, and this cluster runs 1.36 (Envoy Gateway's
+  # compatibility matrix). The file includes the Gateway API CRDs, version 1.6.1, so they are
+  # not installed separately.
+  - https://github.com/envoyproxy/gateway/releases/download/v1.10.1/install.yaml

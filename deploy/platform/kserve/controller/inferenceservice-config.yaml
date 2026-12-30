@@ -1,0 +1,33 @@
+# Changes to KServe's settings. Each value is one JSON text that replaces the upstream one whole,
+# so "ingress" repeats every upstream key. Compare both with the new release file when upgrading.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inferenceservice-config
+  namespace: kserve
+data:
+  # Standard, not the default Serverless: Serverless needs Knative and Istio, which this cluster
+  # does not run. In Standard mode a model is a plain Deployment and Service.
+  deploy: |-
+    {
+      "defaultDeploymentMode": "Standard"
+    }
+  # Two keys differ from upstream. enableGatewayApi (false there): models are exposed through
+  # a Gateway, not an Ingress. kserveIngressGateway ("kserve/kserve-ingress-gateway" there): the
+  # namespace/name of the shared gateway in deploy/platform/envoy-gateway/gateway/gateway.yaml,
+  # so KServe needs no gateway of its own. The Knative and Istio keys are unused in Standard mode.
+  ingress: |-
+    {
+        "enableGatewayApi": true,
+        "kserveIngressGateway": "envoy-gateway-system/platform-gateway",
+        "ingressGateway" : "knative-serving/knative-ingress-gateway",
+        "localGateway" : "knative-serving/knative-local-gateway",
+        "localGatewayService" : "knative-local-gateway.istio-system.svc.cluster.local",
+        "ingressDomain"  : "example.com",
+        "ingressClassName" : "istio",
+        "domainTemplate": "{{ .Name }}-{{ .Namespace }}.{{ .IngressDomain }}",
+        "urlScheme": "http",
+        "disableIstioVirtualHost": false,
+        "disableIngressCreation": false,
+        "disableHTTPRouteTimeout": false
+    }

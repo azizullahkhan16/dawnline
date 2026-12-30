@@ -1,0 +1,26 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  # Tools find the gateway by this namespace and name. KServe's copy of it is the
+  # "kserveIngressGateway" value in deploy/platform/kserve/controller/inferenceservice-config.yaml,
+  # and scripts/networking.sh and scripts/kserve.sh use it too.
+  name: platform-gateway
+  # Envoy Gateway's own namespace, which exists before any tool is installed. In a tool's
+  # namespace the gateway could not be created until that tool was.
+  namespace: envoy-gateway-system
+spec:
+  gatewayClassName: envoy
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: platform-gateway
+  listeners:
+    # HTTP only. An HTTPS listener needs a certificate this laptop setup does not have.
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          # Routes are created in the namespaces of the tools and models they point at.
+          from: All

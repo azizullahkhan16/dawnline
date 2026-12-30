@@ -1,0 +1,9 @@
+# Envoy Gateway, step 2 of 2: the one shared entry point into the cluster.
+# Apply ../controller first. Tools attach their own routes to this gateway; nothing here
+# belongs to a single tool.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - gateway-class.yaml
+  - envoy-proxy.yaml
+  - gateway.yaml
