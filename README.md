@@ -226,8 +226,9 @@ have not been run on macOS or Linux.
    uv run python -m dawnline.data.hourly
    ```
 
-6. Build the model inputs: calendar, past demand and forecast weather for each hour, 51
-   columns. Output: `data/processed/ISNE/features.parquet`.
+6. Build the model inputs: calendar, past demand and forecast weather for each hour, 31
+   columns. Output: `data/processed/ISNE/features.parquet`. Wind speed and cloud cover are
+   downloaded but are not inputs: models trained without them were as accurate.
 
    ```bash
    uv run python -m dawnline.features.build
@@ -252,16 +253,21 @@ have not been run on macOS or Linux.
    uv run python -m dawnline.training.train --run-name "first model"
    ```
 
-   - With the downloads above, the model is 5.11% off on average across the four quarters.
+   - With the downloads above, the model is 5.01% off on average across the four quarters.
    - It takes about 40 seconds, most of it MLflow starting up. The training itself takes
      about 4 seconds.
    - It creates `mlflow.db` and `mlruns/` in the root folder. Git ignores both.
-   - Two switches are for experiments. `--drop-group weather` leaves a group of inputs out
-     (`calendar`, `demand` or `weather`; repeat it to leave out more). `--weather-source actual`
-     or `--weather-source forecast_1_day_ahead` fills the weather inputs from another source.
-     Neither of those two could be known in time for a real forecast, so their features are
-     built in memory from the hourly table and never saved. Each run's switches are recorded
-     in MLflow.
+   - Three switches are for experiments, and each run's switches are recorded in MLflow.
+     - `--drop-group weather` leaves a group of inputs out: `calendar`, `demand` or
+       `weather`. Repeat it to leave out more.
+     - `--drop-input "BOS_*"` leaves out the inputs whose name matches, with `*` standing
+       for any text. `"BOS_*"` is one station; `"*_dew_point_2m"` is one weather variable
+       at every station. Keep the quotes, and repeat it to leave out more. A pattern that
+       matches no input is refused.
+     - `--weather-source actual` or `--weather-source forecast_1_day_ahead` fills the
+       weather inputs from another source. Neither could be known in time for a real
+       forecast, so their features are built in memory from the hourly table and never
+       saved.
    - 2026 is scored only when `--held-out` is added. Use that once, after every choice about
      the model has been made; a choice made on those days would make their score too good.
    - MLflow prints a hint about integer columns and missing values. It concerns the calendar
@@ -290,7 +296,8 @@ have not been run on macOS or Linux.
     - `--top 20` lists more single inputs than the default 10.
     - A high number means the model uses an input, not that it needs it. With the
       downloads above, past demand has the largest share of LightGBM's importance, yet a
-      model trained without it (`--drop-group demand` in step 8) is just as accurate.
+      model trained without it (`--drop-group demand` in step 8) is about as accurate:
+      5.03% against 5.01%.
 
 The region is read from the environment variable `DAWNLINE_REGION`. Only `ISNE` is defined so
 far, in `src/dawnline/config.py`; no other region has been tried.

@@ -9,8 +9,12 @@ import numpy as np
 import pandas as pd
 
 from dawnline.config import Region, current_region
-from dawnline.data import weather
-from dawnline.features.build import DEFAULT_WEATHER_SOURCE, TARGET, feature_groups
+from dawnline.features.build import (
+    DEFAULT_WEATHER_SOURCE,
+    TARGET,
+    WEATHER_INPUT_VARIABLES,
+    feature_groups,
+)
 from dawnline.training.evaluate import mape_pct
 from dawnline.training.split import Fold, validation_folds
 from dawnline.training.train import fit, load_features, model_inputs
@@ -44,12 +48,12 @@ def input_sets(region: Region) -> list[InputSet]:
     return [
         *(InputSet(GROUP, name, columns) for name, columns in groups.items()),
         *(
-            InputSet(STATION, code, [f"{code}_{variable}" for variable in weather.VARIABLES])
+            InputSet(STATION, code, [f"{code}_{variable}" for variable in WEATHER_INPUT_VARIABLES])
             for code in stations
         ),
         *(
             InputSet(WEATHER_VARIABLE, variable, [f"{code}_{variable}" for code in stations])
-            for variable in weather.VARIABLES
+            for variable in WEATHER_INPUT_VARIABLES
         ),
         *(InputSet(SINGLE_INPUT, column, [column]) for column in model_inputs(region)),
     ]

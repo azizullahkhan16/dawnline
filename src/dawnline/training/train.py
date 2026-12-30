@@ -3,6 +3,7 @@
 import argparse
 import logging
 from collections.abc import Collection
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import lightgbm as lgb
@@ -43,13 +44,18 @@ PARAMS = {
 NUM_BOOST_ROUND = 100
 
 
-def model_inputs(region: Region, dropped_groups: Collection[str] = ()) -> list[str]:
-    """The feature columns a model is trained on, in the order it expects them."""
+def model_inputs(
+    region: Region,
+    dropped_groups: Collection[str] = (),
+    dropped_patterns: Collection[str] = (),
+) -> list[str]:
+    """The feature columns a model is trained on, in order; patterns use `*` as a wildcard."""
     return [
         column
         for group, columns in feature_groups(region).items()
         if group not in dropped_groups
         for column in columns
+        if not any(fnmatchcase(column, pattern) for pattern in dropped_patterns)
     ]
 
 
@@ -98,6 +104,14 @@ def main(arguments: list[str] | None = None) -> None:
         help="leave one group of inputs out, to see what it adds; repeat to leave out more",
     )
     parser.add_argument(
+        "--drop-input",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="leave out the inputs whose name matches, with * as a wildcard: 'BOS_*' is one "
+        "station, '*_dew_point_2m' one weather variable at every station; repeat for more",
+    )
+    parser.add_argument(
         "--weather-source",
         choices=list(WEATHER_SOURCE_SUFFIXES),
         default=DEFAULT_WEATHER_SOURCE,
@@ -113,9 +127,15 @@ def main(arguments: list[str] | None = None) -> None:
     )
     args = parser.parse_args(arguments)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    inputs = model_inputs(region, args.drop_group)
+    every_input = model_inputs(region)
+    for pattern in args.drop_input:
+        # A mistyped name would otherwise drop nothing and the run would be recorded as if
+        # it had.
+        if not any(fnmatchcase(column, pattern) for column in every_input):
+            parser.error(f"--drop-input {pattern!r} matches none of the model's inputs")
+    inputs = model_inputs(region, args.drop_group, args.drop_input)
     if not inputs:
-        parser.error("every group was dropped; a model needs at least one input")
+        parser.error("every input was dropped; a model needs at least one")
     features = load_features(region, args.weather_source)
 
     # Where runs go is MLflow's own setting, MLFLOW_TRACKING_URI. Unset, MLflow 3.19 writes
@@ -128,6 +148,7 @@ def main(arguments: list[str] | None = None) -> None:
                 **PARAMS,
                 "num_boost_round": NUM_BOOST_ROUND,
                 "feature_groups": ",".join(kept_groups),
+                "dropped_inputs": ",".join(args.drop_input),
                 "weather_source": args.weather_source,
                 "inputs": len(inputs),
             }

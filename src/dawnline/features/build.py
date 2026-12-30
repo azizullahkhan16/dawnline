@@ -7,7 +7,6 @@ import pandas as pd
 from pandas.tseries.holiday import USFederalHolidayCalendar
 
 from dawnline.config import Region, current_region
-from dawnline.data import weather
 from dawnline.data.hourly import hourly_table_path
 
 logger = logging.getLogger(__name__)
@@ -20,7 +19,10 @@ ONE_HOUR = pd.Timedelta(hours=1)
 # (eia.gov/electricity/930-content/about.html). So the newest demand an input may use is
 # yesterday's, which is 48 hours before the same hour tomorrow.
 NEWEST_DEMAND_LAG_HOURS = 48
-DEMAND_LAG_HOURS = (48, 72, 168)
+# The same hour yesterday and a week ago. The 72-hour lag and yesterday's mean, maximum and
+# minimum were inputs at first; models trained without them were as accurate on the 2025
+# validation quarters (docs/PLAN.md, Phase 1).
+DEMAND_LAG_HOURS = (48, 168)
 
 # The plan's first baseline: tomorrow equals the same hour one week ago.
 SEASONAL_NAIVE = "demand_lag_168h"
@@ -28,6 +30,11 @@ OPERATOR_FORECAST = "operator_forecast_mw"
 TARGET = "demand_mw"
 
 CALENDAR_FEATURES = ["hour", "weekday", "month", "day_of_year", "is_holiday"]
+
+# Wind speed and cloud cover are downloaded but are not inputs: models trained without
+# them were as accurate on the 2025 validation quarters (docs/PLAN.md, Phase 1). The
+# downloads keep them, so they can be tried again.
+WEATHER_INPUT_VARIABLES = ("temperature_2m", "dew_point_2m", "shortwave_radiation")
 
 # The weather columns have the same names whichever source fills them, so models trained on
 # different sources take the same inputs. Only the 2-day forecast always exists at 10:00 the day
@@ -54,12 +61,11 @@ def feature_groups(region: Region) -> dict[str, list[str]]:
     """The model's input columns by group, so an experiment can leave a whole group out."""
     return {
         "calendar": CALENDAR_FEATURES,
-        "demand": [f"demand_lag_{lag}h" for lag in DEMAND_LAG_HOURS]
-        + [f"demand_last_day_{statistic}" for statistic in ("mean", "max", "min")],
+        "demand": [f"demand_lag_{lag}h" for lag in DEMAND_LAG_HOURS],
         "weather": [
             f"{station.code}_{variable}"
             for station in region.weather_stations
-            for variable in weather.VARIABLES
+            for variable in WEATHER_INPUT_VARIABLES
         ],
     }
 
@@ -84,7 +90,7 @@ def calendar_features(local_end: pd.Series) -> pd.DataFrame:
 
 
 def demand_features(hourly: pd.DataFrame) -> pd.DataFrame:
-    """Demand in MW at fixed lags, plus the mean, max and min of the newest fully known day."""
+    """Demand in MW at each fixed lag before the hour."""
     demand_at = hourly.set_index("utc_end")[TARGET]
     features = {
         f"demand_lag_{lag}h": demand_at.reindex(
@@ -92,13 +98,6 @@ def demand_features(hourly: pd.DataFrame) -> pd.DataFrame:
         ).to_numpy()
         for lag in DEMAND_LAG_HOURS
     }
-    day = delivery_date(hourly["local_end"])
-    daily = hourly[TARGET].groupby(day).agg(["mean", "max", "min"])
-    newest_known_day = day - pd.Timedelta(hours=NEWEST_DEMAND_LAG_HOURS)
-    for statistic in daily.columns:
-        features[f"demand_last_day_{statistic}"] = (
-            daily[statistic].reindex(newest_known_day).to_numpy()
-        )
     return pd.DataFrame(features, index=hourly.index)
 
 
@@ -108,7 +107,7 @@ def weather_features(hourly: pd.DataFrame, region: Region, source: str) -> pd.Da
     generic_names = {
         f"{station.code}_{variable}{suffix}": f"{station.code}_{variable}"
         for station in region.weather_stations
-        for variable in weather.VARIABLES
+        for variable in WEATHER_INPUT_VARIABLES
     }
     return hourly[list(generic_names)].rename(columns=generic_names)
 

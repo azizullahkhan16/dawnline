@@ -2,7 +2,7 @@ import mlflow
 import pandas as pd
 import pytest
 
-from dawnline.data import weather
+from dawnline.features.build import WEATHER_INPUT_VARIABLES
 from dawnline.training import train
 from dawnline.training.split import validation_folds
 
@@ -37,8 +37,19 @@ def test_a_dropped_group_is_not_given_to_the_model(features, region):
 
     model = train.fit(fold.train, without_weather)
 
-    assert len(without_weather) == len(train.model_inputs(region)) - len(weather.VARIABLES)
+    every_input = train.model_inputs(region)
+    assert len(without_weather) == len(every_input) - len(WEATHER_INPUT_VARIABLES)
     assert not [name for name in model.feature_name() if name.startswith("AAA_")]
+
+
+def test_inputs_whose_name_matches_a_pattern_are_left_out(region):
+    patterns = ["*_dew_point_2m", "demand_lag_48h"]
+
+    kept = train.model_inputs(region, dropped_patterns=patterns)
+
+    every_input = train.model_inputs(region)
+    assert set(every_input) - set(kept) == {"AAA_dew_point_2m", "demand_lag_48h"}
+    assert kept == [column for column in every_input if column in kept]
 
 
 def test_each_weather_source_fills_the_weather_inputs_from_its_own_columns(
@@ -79,14 +90,31 @@ def test_the_held_out_year_is_scored_only_when_asked_for(repo_root):
 
 
 def test_the_switches_change_the_model_and_are_noted_on_the_run(repo_root, region):
-    train.main(["--run-name", "switched", "--drop-group", "weather", "--weather-source", "actual"])
+    train.main(
+        [
+            *("--run-name", "switched"),
+            *("--drop-group", "weather"),
+            *("--drop-input", "demand_lag_48h"),
+            *("--weather-source", "actual"),
+        ]
+    )
 
     run = run_named("switched")
     assert run["params.feature_groups"] == "calendar,demand"
     assert run["params.weather_source"] == "actual"
-    assert run["params.inputs"] == str(len(train.model_inputs(region, ["weather"])))
+    assert run["params.dropped_inputs"] == "demand_lag_48h"
+    kept = train.model_inputs(region, ["weather"], ["demand_lag_48h"])
+    assert run["params.inputs"] == str(len(kept))
     # Without the temperature the model is back to guessing from past demand.
     assert run["metrics.validation_mape_pct"] > 5
+
+
+def test_a_pattern_that_matches_no_input_is_refused_before_anything_is_recorded(repo_root):
+    with pytest.raises(SystemExit):
+        train.main(["--run-name", "mistyped", "--drop-input", "*_windspeed"])
+
+    recorded = mlflow.search_runs(experiment_names=["demand-TEST"])["tags.mlflow.runName"]
+    assert "mistyped" not in recorded.tolist()
 
 
 def test_dropping_every_group_is_refused(repo_root):

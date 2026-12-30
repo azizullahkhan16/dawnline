@@ -10,6 +10,7 @@ from dawnline.features.build import (
     OPERATOR_FORECAST,
     SEASONAL_NAIVE,
     TARGET,
+    WEATHER_INPUT_VARIABLES,
     build_features,
     calendar_features,
     delivery_date,
@@ -86,16 +87,6 @@ def test_no_lag_is_newer_than_forecast_time_allows():
     assert SEASONAL_NAIVE in feature_groups(REGION)["demand"]
 
 
-def test_last_day_statistics_come_from_two_days_before():
-    features = build_features(hourly_table(), REGION)
-    day_6 = features[features["delivery_date"] == "2025-03-06"]
-    day_4_demand = features.loc[features["delivery_date"] == "2025-03-04", TARGET]
-
-    assert (day_6["demand_last_day_mean"] == day_4_demand.mean()).all()
-    assert (day_6["demand_last_day_max"] == day_4_demand.max()).all()
-    assert (day_6["demand_last_day_min"] == day_4_demand.min()).all()
-
-
 def test_inputs_for_a_day_ignore_demand_not_known_when_it_is_forecast():
     """Forecasting 8 March at 10:00 on 7 March: demand from 7 March on is not known yet."""
     hourly = hourly_table()
@@ -119,7 +110,7 @@ def test_weather_columns_keep_their_names_whatever_the_source(source, value):
     features = build_features(hourly_table(days=3), REGION, weather_source=source)
 
     weather_columns = feature_groups(REGION)["weather"]
-    assert weather_columns == [f"AAA_{variable}" for variable in weather.VARIABLES]
+    assert weather_columns == [f"AAA_{variable}" for variable in WEATHER_INPUT_VARIABLES]
     assert (features[weather_columns] == value).all(axis=None)
 
 
