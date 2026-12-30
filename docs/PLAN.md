@@ -190,13 +190,13 @@ Each becomes a short decision record in the repo. These are good interview mater
 
 ## 6. Phases
 
-About 136 hours: 9 weeks at 15 hours. Each phase ends with something that works and a check that proves it.
+About 139 hours: a little over 9 weeks at 15 hours. Each phase ends with something that works and a check that proves it.
 
 The goal is to learn and experiment with the tools, not only to finish. So each phase also has:
 - **Learn:** what you should be able to explain afterwards, without notes.
 - **Experiments:** things to try beyond the minimum, to see how the tool behaves when something changes or breaks.
 
-The hours include this. Building alone was estimated at 90 hours; the extra 46 for learning is an estimate and will vary by tool. The experiments are suggestions: the exact commands are checked online when we reach each one, and you can skip, swap or add any. Write a short note in the notes repo after each experiment (what you did, what happened, why). Those notes become the interview stories.
+The hours include this. Building alone was estimated at 90 hours; the extra 49 for learning is an estimate and will vary by tool. The experiments are suggestions: the exact commands are checked online when we reach each one, and you can skip, swap or add any. Write a short note in the notes repo after each experiment (what you did, what happened, why). Those notes become the interview stories.
 
 ### Phase 0: setup and risk checks (14 h, was 8)
 Prove the risky parts work on this laptop before building on them.
@@ -222,17 +222,25 @@ Prove the risky parts work on this laptop before building on them.
 
 **Done when:** both sample workloads run, memory use is written down, and each "to verify" item is answered. **If Kubeflow isn't stable after about two days, write down what failed and why, then switch to Airflow.** Understanding the failure is part of the learning, so this limit is looser than a pure build would need.
 
-### Phase 1: business case, data, first model (22 h, was 16)
+### Phase 1: business case, data, first model (25 h, was 16)
 - Write the one-page problem statement and cost model.
 - Download EIA history and weather. Pick the region. Picked 30 December 2026: ISNE. EIA history and weather for 2024 to 2026 are downloaded: 48 weather files, every station complete from 1 January 2024 to 29 December 2026 apart from the forecasts' late start in January 2024.
 - Write data checks (ranges, gaps, duplicates, time zones). Written 30 December 2026 in `src/dawnline/data/checks.py`, with Pandera 0.37.1; the demand and both weather downloads pass.
 - Build features: hour, weekday, holidays, demand lags, forecast temperature. Written 30 December 2026 in `src/dawnline/features/build.py`: 51 inputs in three groups (5 calendar, 6 past demand, 40 weather).
 - Measure the two baselines, then train LightGBM with time-ordered validation (never random splits).
+- Analyse the features once the first model exists, then choose the set to keep. Added 30 December 2026. The first set was picked from knowledge of the problem; this step checks it against the error.
+  - Three views, cheapest first: LightGBM's own importance, permutation importance (shuffle a feature and see how much the error grows), and removing features and training again.
+  - LightGBM's own importance is a first look only. scikit-learn's guide calls this kind of importance "strongly biased" and says it can rate features highly that do not help on new data.
+  - Weather is analysed in groups: one station's five columns together, or one variable across all eight stations. The same guide says that when two features are correlated and one is shuffled, the model still reads the other, so both look unimportant. Our eight stations are near each other.
+  - Every choice is judged on a validation period that is separate from the final held-out period. The held-out period is used once, for the results table; choosing features on it would make its score too good. The split is designed together with the first model.
+  - The smallest set whose error is close to the full set's is kept, because every kept feature is also watched for drift in Phase 5. How close is decided when the numbers are in.
 - Track every run in MLflow (local for now).
 
 **Learn:**
 - Why time series needs time-ordered validation, and what data leakage looks like.
 - What MAPE measures and where it misleads.
+- Three ways to ask which features matter, why they can disagree, and why correlated features hide each other.
+- Why features are chosen on a validation period and not on the held-out one.
 - What MLflow records for a run: parameters, metrics, files, and the model itself.
 
 **Experiments:**
@@ -240,9 +248,14 @@ Prove the risky parts work on this laptop before building on them.
 - Remove the lag features, then the weather features. See which loss hurts accuracy more.
 - Train on actual weather, then on forecast weather. Compare the error on the held-out period.
 - Train on the forecast issued two days ahead, then on the one issued one day ahead. See what the safer choice costs in accuracy.
+- Print LightGBM's importance two ways: by how often a feature is used ("split") and by how much it reduced the error ("gain"). See where the two lists disagree.
+- Shuffle Boston's temperature alone, then the temperature of all eight stations together. Compare how much the validation error grows, to see correlated features hide each other.
+- Train with Boston's station only, then with all eight. See what the other seven add.
+- Add one candidate feature at a time, for example the temperature 24 hours earlier or the average temperature across the stations. Keep it only if the validation error improves.
+- Optional: for the worst-forecast day, ask LightGBM how much each feature pushed each prediction (`pred_contrib`, which needs no extra package), to see which input misled the model.
 - Compare several runs in the MLflow screen, and register one model by hand to see what the registry stores.
 
-**Done when:** there is a results table of baselines and model on a held-out period, and the accuracy target is written down.
+**Done when:** there is a results table of baselines and model on a held-out period, the kept feature set is written down with the reason for it, and the accuracy target is written down.
 
 ### Phase 2: platform as code and CI/CD (24 h, was 16)
 - Terraform creates the cluster and installs Argo CD.
@@ -397,6 +410,8 @@ Namespaces: [Kubernetes namespaces](https://kubernetes.io/docs/concepts/overview
 Repository layout: [Python src layout](https://packaging.python.org/en/latest/discussions/src-layout-vs-flat-layout/), [pytest good practices](https://docs.pytest.org/en/stable/explanation/goodpractices.html), [Cookiecutter Data Science](https://cookiecutter-data-science.drivendata.org/), [GitHub workflows](https://docs.github.com/en/actions/writing-workflows/about-workflows), [Terraform module structure](https://developer.hashicorp.com/terraform/language/modules/develop/structure), [Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/), [Argo CD best practices](https://argo-cd.readthedocs.io/en/stable/user-guide/best_practices/), [Argo CD cluster bootstrapping](https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-bootstrapping/)
 
 Data: [About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html) (publishing times, hour-ending time stamps), [Open-Meteo terms](https://open-meteo.com/en/terms) (free API for non-commercial use, call limits), [Open-Meteo licence](https://open-meteo.com/en/licence) (credit wording), [US federal holidays, OPM](https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/), [EIA open data documentation](https://www.eia.gov/opendata/documentation.php), [EIA FAQ](https://www.eia.gov/opendata/faqs.php), [EIA reuse terms](https://www.eia.gov/about/copyrights_reuse.php), [Open-Meteo terms](https://open-meteo.com/en/terms), [Open-Meteo historical forecast API](https://open-meteo.com/en/docs/historical-forecast-api), [Open-Meteo previous runs API](https://open-meteo.com/en/docs/previous-runs-api), [Open-Meteo pricing](https://open-meteo.com/en/pricing)
+
+Feature analysis (read 30 Dec 2026): [scikit-learn, permutation feature importance](https://scikit-learn.org/stable/modules/permutation_importance.html) (bias of tree importance, correlated features, use of a held-out set), [LightGBM Booster API](https://lightgbm.readthedocs.io/en/latest/pythonapi/lightgbm.Booster.html) (`split` and `gain` importance, `pred_contrib`).
 
 Weather stations (read 30 Dec 2026): [ISO New England, Long-Term Load Forecast Methodology Overview, 2019](https://www.iso-ne.com/static-assets/documents/2019/09/p1_load_forecast_methodology.pdf) (slide 32: the eight stations and their weights), [ISO New England, Expanded Weather Analytics, 2023](https://www.iso-ne.com/static-assets/documents/2023/08/a06_expanded_weather_analytics.pdf) (variables, and the move to 23 stations), [National Weather Service station list](https://api.weather.gov/stations/KBOS) (coordinates)
 
