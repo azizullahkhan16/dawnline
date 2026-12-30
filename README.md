@@ -24,11 +24,43 @@ repository today.
 | First LightGBM model, with runs recorded in MLflow on the laptop | Working |
 | Feature analysis: which inputs the model relies on | Working |
 | Inputs chosen (32) and model settings tuned with Optuna | Working |
-| The final held-out score and the accuracy target | Planned |
+| The model scored on a held-out year, and an accuracy target | Working |
 | Argo CD, MLflow, shared object storage, CI/CD | Planned |
 | Monitoring and automated retraining | Planned |
 
 The full plan, with the reason for every tool choice, is in [docs/PLAN.md](docs/PLAN.md).
+
+## Results
+
+The model was scored once on 2026, a year that no choice about the model was made on. It was
+trained on 20 January 2024 to 30 December 2025 and then left unchanged for the whole year.
+
+| Forecast for the next day | Average error (MAPE) | Average miss | Leans |
+|---|---|---|---|
+| Dawnline model | 3.89% | 513 MW | 0.57% low |
+| The grid operator's own forecast | 3.15% | 380 MW | 2.58% low |
+| Same hour last week | 10.88% | 1,439 MW | 1.36% high |
+
+| 2026 | Q1 | Q2 | Q3 | Q4 |
+|---|---|---|---|---|
+| Dawnline model | 3.94% | 4.30% | 3.96% | 3.35% |
+| The grid operator's own forecast | 2.66% | 3.76% | 3.02% | 3.14% |
+| Same hour last week | 9.76% | 12.65% | 13.58% | 7.41% |
+
+- All three are scored on the same 8,677 hours of ISO New England demand; 35 hours that lack
+  one of the forecasts are left out.
+- The model does not beat the operator, and was not expected to. It is about a third of the
+  error of the forecast that costs nothing.
+- The model uses a free weather forecast issued two days ahead, at eight places. The
+  operator has its own weather forecasts, for more places.
+- In use the model would be retrained every week. Here it was not, so the last weeks of 2026
+  are forecast by a model that has seen nothing after 2025.
+- The numbers are from data downloaded on 30 December 2026. EIA revises its figures, so a
+  later download can give slightly different ones.
+
+The accuracy target, set from these numbers: an average error of at most 4.0% over a year and
+4.5% in any quarter, on days not used to build the model, and at most half the error of "same
+hour last week". Matching the operator is a stretch goal, not a requirement.
 
 ## The business case
 
@@ -275,8 +307,10 @@ have not been run on macOS or Linux.
        weather inputs from another source. Neither could be known in time for a real
        forecast, so their features are built in memory from the hourly table and never
        saved.
-   - 2026 is scored only when `--held-out` is added. Use that once, after every choice about
-     the model has been made; a choice made on those days would make their score too good.
+   - 2026 is scored only when `--held-out` is added, which also prints the table under
+     Results. It was used once, after every choice about the model had been made. A choice
+     made on those days would make their score too good, so if you change the model, judge
+     the change on the 2025 quarters.
    - MLflow prints a hint about integer columns and missing values. It concerns the calendar
      inputs, which are never missing, so it can be ignored.
 

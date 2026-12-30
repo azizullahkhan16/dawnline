@@ -27,7 +27,7 @@ Two baselines the model must be compared with:
 1. **Seasonal naive:** tomorrow equals the same hour one week ago. The model must clearly beat this.
 2. **The grid operator's own day-ahead forecast.** EIA publishes it in the same file as the actual demand, so the comparison is free and fair.
 
-Beating the operator is **not** guaranteed. Published projects on the same data report operators at about 3 to 4% error, and LightGBM models anywhere from 2.4% to 6.8% depending on region and weather inputs. So the accuracy target is set at the end of Phase 1, after we have measured our own baselines. The cost model (what one percentage point of error costs) is also written in Phase 1, with its assumptions stated.
+Beating the operator is **not** guaranteed. Published projects on the same data report operators at about 3 to 4% error, and LightGBM models anywhere from 2.4% to 6.8% depending on region and weather inputs. So the accuracy target is set at the end of Phase 1, after we have measured our own baselines. The cost model (what one percentage point of error costs) is also written in Phase 1, with its assumptions stated. Set 30 December 2026; see "Phase 1 results" in section 6.
 
 This project is judged on the system, not on a record-breaking model. Many public projects already forecast this dataset; few automate the full loop.
 
@@ -243,7 +243,7 @@ Prove the risky parts work on this laptop before building on them.
 - Download EIA history and weather. Pick the region. Picked 30 December 2026: ISNE. EIA history and weather for 2024 to 2026 are downloaded: 48 weather files, every station complete from 1 January 2024 to 29 December 2026 apart from the forecasts' late start in January 2024.
 - Write data checks (ranges, gaps, duplicates, time zones). Written 30 December 2026 in `src/dawnline/data/checks.py`, with Pandera 0.37.1; the demand and both weather downloads pass.
 - Build features: hour, weekday, holidays, demand lags, forecast temperature. Written 30 December 2026 in `src/dawnline/features/build.py`: 51 inputs in three groups (5 calendar, 6 past demand, 40 weather). Trimmed to 31 inputs the same day (5 calendar, 2 past demand, 24 weather); see the feature analysis step below. One worked-out input was added later that day, making 32; see the candidate-feature experiment below.
-- Measure the two baselines, then train LightGBM with time-ordered validation (never random splits). Baselines measured 30 December 2026 with `python -m dawnline.training.evaluate`, on the held-out year 2026 (8,677 hours): the operator's forecast is 3.15% off on average (MAPE) and 2.58% too low on average; "same hour last week" is 10.88% off. Across the four quarters of 2025 the operator ranges from 2.15% to 2.70% and "same hour last week" from 8.21% to 16.34%. First model trained 30 December 2026 with `python -m dawnline.training.train`, LightGBM's default settings and all 51 inputs: 5.11% off on average across the four quarters of 2025 (4.62%, 6.07%, 5.74%, 4.01%). That is about half the error of "same hour last week" and about twice the operator's. The held-out year has not been scored with the model, on purpose.
+- Measure the two baselines, then train LightGBM with time-ordered validation (never random splits). Baselines measured 30 December 2026 with `python -m dawnline.training.evaluate`, on the held-out year 2026 (8,677 hours): the operator's forecast is 3.15% off on average (MAPE) and 2.58% too low on average; "same hour last week" is 10.88% off. Across the four quarters of 2025 the operator ranges from 2.15% to 2.70% and "same hour last week" from 8.21% to 16.34%. First model trained 30 December 2026 with `python -m dawnline.training.train`, LightGBM's default settings and all 51 inputs: 5.11% off on average across the four quarters of 2025 (4.62%, 6.07%, 5.74%, 4.01%). That is about half the error of "same hour last week" and about twice the operator's. The held-out year has not been scored with the model, on purpose. Scored once, at the end of the day's work; see "Phase 1 results" below.
 - Analyse the features once the first model exists, then choose the set to keep. Added 30 December 2026. The first set was picked from knowledge of the problem; this step checks it against the error.
   - Three views, cheapest first: LightGBM's own importance, permutation importance (shuffle a feature and see how much the error grows), and removing features and training again.
   - LightGBM's own importance is a first look only. scikit-learn's guide calls this kind of importance "strongly biased" and says it can rate features highly that do not help on new data.
@@ -296,6 +296,37 @@ Prove the risky parts work on this laptop before building on them.
 - Compare several runs in the MLflow screen, and register one model by hand to see what the registry stores.
 
 **Done when:** there is a results table of baselines and model on a held-out period, the kept feature set is written down with the reason for it, and the accuracy target is written down.
+
+**Phase 1 results.** Written 30 December 2026.
+
+The held-out year was scored once, with `python -m dawnline.training.train --held-out`, after the inputs, the settings and the added input were fixed and committed. The model was trained on 20 January 2024 to 30 December 2025 and scored on 1 January to 29 December 2026 without being retrained. The run is `final: 2026 held out` in MLflow.
+
+| Forecast | MAPE | Mean absolute error | Bias |
+|---|---|---|---|
+| Model | 3.89% | 513 MW | -0.57% |
+| Operator | 3.15% | 380 MW | -2.58% |
+| Same hour last week | 10.88% | 1,439 MW | +1.36% |
+
+| 2026 | Q1 | Q2 | Q3 | Q4 |
+|---|---|---|---|---|
+| Model | 3.94% | 4.30% | 3.96% | 3.35% |
+| Operator | 2.66% | 3.76% | 3.02% | 3.14% |
+| Same hour last week | 9.76% | 12.65% | 13.58% | 7.41% |
+
+- All on the same 8,677 hours; 35 hours lack one of the forecasts and are left out. The quarterly figures come from the saved model of the same run, not from a second training.
+- The held-out error (3.89%) is lower than the validation error (4.10%), so choosing inputs and settings on the validation quarters did not flatter the model in a way the new year exposes. The likely reason it is lower: this model trained on two years, the validation models on between one year and a year and three quarters.
+- The model leans far less to one side than the operator's forecast (0.57% low against 2.58% low) but misses by more.
+- The path on the validation quarters: 5.11% with 51 inputs and default settings, 5.01% with 31 inputs, 4.51% tuned, 4.10% with the 24-hour mean temperature.
+
+**Kept feature set: 32 inputs.** 5 calendar (hour, weekday, month, day of year, holiday); 2 past demand (same hour yesterday and a week ago); 25 weather (temperature, dew point and solar radiation at eight stations, and the region's mean temperature over the last 24 hours). The reasons are under the feature analysis step and the candidate-feature experiment above: wind speed, cloud cover and four demand inputs were removed because the error held without them, and one of 25 candidates was added because it alone passed the rule.
+
+**Accuracy target.** Proposed 30 December 2026 from the numbers above; the three figures are a judgement and can be changed.
+- Required: on days not used to build the model, MAPE of at most 4.0% over a year and at most 4.5% in any calendar quarter. Measured on 2026: 3.89% over the year, 4.30% in the worst quarter.
+- Required: at most half the MAPE of "same hour last week" on the same hours. Measured: 36%.
+- Stretch, not required: the operator's level, 3.15% in 2026. The gap is 0.74 points.
+- The target was written after the held-out year was scored, so 2026 meeting it proves nothing. It is a floor for what comes next: the Phase 3 gate must not let a model through that misses it on recent days, and Phase 5 raises an alert when the served model does.
+- What it does not say: what one point of error costs. That is the cost model, which is still to be written with the problem statement.
+- From here on 2026 is no longer unseen. Any further change to the model is judged on the validation quarters, and its 2026 score is reported as seen, not as held out.
 
 ### Phase 2: platform as code and CI/CD (24 h, was 16)
 - Terraform creates the cluster and installs Argo CD.
