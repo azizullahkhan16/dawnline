@@ -9,7 +9,7 @@ from dawnline.config import REGION_ENV_VAR, REGIONS, Region, WeatherStation
 from dawnline.data import checks, hourly, weather
 from dawnline.data.eia import EIA_TIME_FORMAT
 from dawnline.features import build
-from dawnline.training import evaluate, feature_analysis, train
+from dawnline.training import evaluate, feature_analysis, train, tune
 
 REGION = Region(
     code="TEST",
@@ -122,6 +122,7 @@ def test_data_that_breaks_a_rule_stops_before_anything_is_saved(repo_root):
         (lambda: train.main([]), "dawnline.features.build"),
         (lambda: train.main(["--weather-source", "actual"]), "dawnline.data.hourly"),
         (lambda: feature_analysis.main([]), "dawnline.features.build"),
+        (lambda: tune.main([]), "dawnline.features.build"),
     ],
     ids=[
         "checks",
@@ -131,6 +132,7 @@ def test_data_that_breaks_a_rule_stops_before_anything_is_saved(repo_root):
         "train",
         "train on actual weather",
         "feature analysis",
+        "tune",
     ],
 )
 def test_a_command_run_before_its_input_exists_names_the_step_to_run_first(

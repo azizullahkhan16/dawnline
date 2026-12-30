@@ -23,7 +23,8 @@ repository today.
 | Baselines scored on a held-out year | Working |
 | First LightGBM model, with runs recorded in MLflow on the laptop | Working |
 | Feature analysis: which inputs the model relies on | Working |
-| Choosing the inputs to keep, tuning and the final held-out score | Planned |
+| Inputs trimmed to 31 and model settings tuned with Optuna | Working |
+| The final held-out score and the accuracy target | Planned |
 | Argo CD, MLflow, shared object storage, CI/CD | Planned |
 | Monitoring and automated retraining | Planned |
 
@@ -253,9 +254,10 @@ have not been run on macOS or Linux.
    uv run python -m dawnline.training.train --run-name "first model"
    ```
 
-   - With the downloads above, the model is 5.01% off on average across the four quarters.
-   - It takes about 40 seconds, most of it MLflow starting up. The training itself takes
-     about 4 seconds.
+   - With the downloads above, the model is 4.51% off on average across the four quarters.
+   - It takes about 40 seconds.
+   - MLflow draws a "Downloading artifacts" progress bar while it saves the model. It is
+     reading the files it has just written; nothing comes from the internet.
    - It creates `mlflow.db` and `mlruns/` in the root folder. Git ignores both.
    - Three switches are for experiments, and each run's switches are recorded in MLflow.
      - `--drop-group weather` leaves a group of inputs out: `calendar`, `demand` or
@@ -291,13 +293,30 @@ have not been run on macOS or Linux.
     uv run python -m dawnline.training.feature_analysis
     ```
 
-    - It takes about 25 seconds. It only prints; nothing is saved and nothing goes to
+    - It takes about 35 seconds. It only prints; nothing is saved and nothing goes to
       MLflow.
     - `--top 20` lists more single inputs than the default 10.
-    - A high number means the model uses an input, not that it needs it. With the
-      downloads above, past demand has the largest share of LightGBM's importance, yet a
-      model trained without it (`--drop-group demand` in step 8) is about as accurate:
-      5.03% against 5.01%.
+    - A high number means the model uses an input, not that it needs it. With LightGBM's
+      default settings, past demand had 59% of the importance by gain, yet a model
+      trained without it (`--drop-group demand` in step 8) was about as accurate: 5.03%
+      against 5.01%.
+
+11. Search for better model settings. It tries sets of LightGBM settings with Optuna,
+    scores each on the four quarters of 2025 exactly as step 8 does, and records each as a
+    run in MLflow under one parent run.
+
+    ```bash
+    uv run python -m dawnline.training.tune --trials 50
+    ```
+
+    - 50 trials took about 11 minutes on the laptop this was written on.
+    - The first trial is always the settings in use, so the best of the search is never
+      worse than where it started. The settings in the code already come from a search of
+      50 trials, which took the error from 5.01% to 4.51%, so a new search should find
+      little. That has not been checked.
+    - It changes nothing by itself. It prints the best settings; to use them, set them in
+      `PARAMS` and `NUM_BOOST_ROUND` in `src/dawnline/training/train.py`.
+    - 2026 is never used here, so the search cannot fit the held-out year.
 
 The region is read from the environment variable `DAWNLINE_REGION`. Only `ISNE` is defined so
 far, in `src/dawnline/config.py`; no other region has been tried.

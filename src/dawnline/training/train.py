@@ -28,11 +28,20 @@ logger = logging.getLogger(__name__)
 MODEL = "model"
 MODEL_FORECAST = "model_forecast_mw"
 
-# The first three are LightGBM's defaults, written out so that every run's record shows them.
+# The six settings from learning_rate to lambda_l2, and NUM_BOOST_ROUND below, are the best
+# of 50 trials of `python -m dawnline.training.tune` on 30 December 2026, rounded. On the
+# 2025 validation quarters they score 4.51% against 5.01% for LightGBM's defaults
+# (docs/PLAN.md, Phase 1). The tuning command starts its next search from them.
 PARAMS = {
     "objective": "regression",
-    "num_leaves": 31,
-    "learning_rate": 0.1,
+    "learning_rate": 0.07,
+    "num_leaves": 25,
+    "min_data_in_leaf": 32,
+    "feature_fraction": 0.44,
+    "bagging_fraction": 0.51,
+    # LightGBM ignores bagging_fraction unless this is above zero (its parameter docs).
+    "bagging_freq": 1,
+    "lambda_l2": 25.0,
     # Together these make two runs on the same data give the same model, whatever the number
     # of threads. LightGBM's parameter docs ask for a force_* setting beside `deterministic`.
     "deterministic": True,
@@ -41,7 +50,7 @@ PARAMS = {
     # LightGBM prints a line per tree otherwise.
     "verbosity": -1,
 }
-NUM_BOOST_ROUND = 100
+NUM_BOOST_ROUND = 550
 
 
 def model_inputs(
@@ -57,6 +66,11 @@ def model_inputs(
         for column in columns
         if not any(fnmatchcase(column, pattern) for pattern in dropped_patterns)
     ]
+
+
+def experiment_name(region: Region) -> str:
+    """The MLflow experiment that holds every run for the region."""
+    return f"demand-{region.code}"
 
 
 def read_table(path: Path, built_by: str) -> pd.DataFrame:
@@ -76,17 +90,27 @@ def load_features(region: Region, weather_source: str) -> pd.DataFrame:
     return build_features(hourly, region, weather_source)
 
 
-def fit(train_rows: pd.DataFrame, inputs: list[str]) -> lgb.Booster:
+def fit(
+    train_rows: pd.DataFrame,
+    inputs: list[str],
+    params: dict = PARAMS,
+    num_boost_round: int = NUM_BOOST_ROUND,
+) -> lgb.Booster:
     """A model trained on the rows that have demand and every input."""
     usable = train_rows.dropna(subset=[TARGET, *inputs])
     return lgb.train(
-        PARAMS, lgb.Dataset(usable[inputs], label=usable[TARGET]), num_boost_round=NUM_BOOST_ROUND
+        params, lgb.Dataset(usable[inputs], label=usable[TARGET]), num_boost_round=num_boost_round
     )
 
 
-def score_fold(fold: Fold, inputs: list[str]) -> tuple[lgb.Booster, pd.DataFrame]:
+def score_fold(
+    fold: Fold,
+    inputs: list[str],
+    params: dict = PARAMS,
+    num_boost_round: int = NUM_BOOST_ROUND,
+) -> tuple[lgb.Booster, pd.DataFrame]:
     """Train on the fold's earlier rows; score the model and the baselines on its later rows."""
-    model = fit(fold.train, inputs)
+    model = fit(fold.train, inputs, params, num_boost_round)
     forecasts = fold.score.assign(**{MODEL_FORECAST: model.predict(fold.score[inputs])})
     scores = score_forecasts(forecasts, {MODEL: MODEL_FORECAST, **BASELINES})
     return model, scores.assign(period=fold.name)
@@ -140,7 +164,7 @@ def main(arguments: list[str] | None = None) -> None:
 
     # Where runs go is MLflow's own setting, MLFLOW_TRACKING_URI. Unset, MLflow 3.19 writes
     # to a SQLite file, mlflow.db, in the folder the command is run from.
-    mlflow.set_experiment(f"demand-{region.code}")
+    mlflow.set_experiment(experiment_name(region))
     with mlflow.start_run(run_name=args.run_name):
         kept_groups = [group for group in feature_groups(region) if group not in args.drop_group]
         mlflow.log_params(
