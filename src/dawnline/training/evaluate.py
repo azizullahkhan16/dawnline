@@ -2,6 +2,7 @@
 
 import logging
 
+import numpy as np
 import pandas as pd
 
 from dawnline.config import current_region
@@ -18,6 +19,12 @@ BASELINES = {
 }
 
 
+def mape_pct(actual: pd.Series, forecast: pd.Series | np.ndarray) -> float:
+    """Mean absolute percentage error (%) of a forecast against actual demand, both in MW."""
+    # The data checks keep demand far above zero, where a percentage error breaks down.
+    return float(((forecast - actual).abs() / actual).mean() * 100)
+
+
 def score_forecasts(rows: pd.DataFrame, forecast_columns: dict[str, str]) -> pd.DataFrame:
     """One row per forecast: MAPE (%), mean absolute error (MW) and bias (%), on the same hours."""
     # An hour that any forecast lacks is left out for all of them. Otherwise each would be
@@ -32,8 +39,7 @@ def score_forecasts(rows: pd.DataFrame, forecast_columns: dict[str, str]) -> pd.
                 "forecast": name,
                 "hours": len(scored),
                 "hours_left_out": len(rows) - len(scored),
-                # The data checks keep demand far above zero, where a percentage error breaks down.
-                "mape_pct": float((error.abs() / actual).mean() * 100),
+                "mape_pct": mape_pct(actual, scored[column]),
                 "mae_mw": float(error.abs().mean()),
                 # Above zero: the forecast is too high on average. MAPE cannot show this.
                 "bias_pct": float((error / actual).mean() * 100),

@@ -22,7 +22,8 @@ repository today.
 | Data download, data checks and model inputs for ISO New England | Working |
 | Baselines scored on a held-out year | Working |
 | First LightGBM model, with runs recorded in MLflow on the laptop | Working |
-| Feature analysis, experiments and the final held-out score | Planned |
+| Feature analysis: which inputs the model relies on | Working |
+| Choosing the inputs to keep, tuning and the final held-out score | Planned |
 | Argo CD, MLflow, shared object storage, CI/CD | Planned |
 | Monitoring and automated retraining | Planned |
 
@@ -273,6 +274,23 @@ have not been run on macOS or Linux.
    ```bash
    uv run mlflow ui
    ```
+
+10. See which inputs the model relies on. It trains one model for each quarter of 2025,
+    prints LightGBM's own importance, then shuffles inputs in that quarter and prints how
+    much the error grows. Inputs are shuffled in sets as well as alone (a whole group, one
+    station, one weather variable across the stations), because inputs that carry the same
+    information hide each other when shuffled one at a time.
+
+    ```bash
+    uv run python -m dawnline.training.feature_analysis
+    ```
+
+    - It takes about 25 seconds. It only prints; nothing is saved and nothing goes to
+      MLflow.
+    - `--top 20` lists more single inputs than the default 10.
+    - A high number means the model uses an input, not that it needs it. With the
+      downloads above, past demand has the largest share of LightGBM's importance, yet a
+      model trained without it (`--drop-group demand` in step 8) is just as accurate.
 
 The region is read from the environment variable `DAWNLINE_REGION`. Only `ISNE` is defined so
 far, in `src/dawnline/config.py`; no other region has been tried.
