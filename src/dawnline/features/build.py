@@ -143,7 +143,7 @@ def main() -> None:
     hourly_path = hourly_table_path(region)
     if not hourly_path.exists():
         raise SystemExit(
-            f"{hourly_path} not found. Build it first: uv run python -m dawnline.data.hourly"
+            f"error: {hourly_path} not found. Build it first: uv run python -m dawnline.data.hourly"
         )
     features = build_features(pd.read_parquet(hourly_path), region)
     path = features_path(region)

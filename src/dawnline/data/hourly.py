@@ -43,8 +43,12 @@ def build_hourly_table(
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     region = current_region()
-    eia_dir = latest_snapshot(eia.SOURCE)
-    weather_dir = latest_snapshot(weather.SOURCE)
+    try:
+        eia_dir = latest_snapshot(eia.SOURCE)
+        weather_dir = latest_snapshot(weather.SOURCE)
+    except FileNotFoundError as error:
+        # A missing download is the reader's next step, not a fault, so no traceback.
+        raise SystemExit(f"error: {error}") from None
     logger.info("demand from %s, weather from %s", eia_dir, weather_dir)
 
     demand = validated(eia.load_demand(eia_dir, region), demand_schema(region))

@@ -1,6 +1,4 @@
-import io
 import json
-import urllib.error
 from datetime import date
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,7 +12,6 @@ from dawnline.data.weather import (
     FORECAST,
     calendar_year_spans,
     download_weather,
-    http_get,
     load_weather,
     request_url,
 )
@@ -127,17 +124,6 @@ def test_start_after_end_is_rejected(tmp_path):
         download_weather(
             TWO_STATION_REGION, date(2025, 3, 2), date(2025, 3, 1), tmp_path, FakeOpenMeteo()
         )
-
-
-def test_http_error_carries_the_servers_reason(monkeypatch):
-    def refuse(url, timeout):
-        body = io.BytesIO(b'{"error":true,"reason":"Invalid value"}')
-        raise urllib.error.HTTPError(url, 400, "Bad Request", {}, body)
-
-    monkeypatch.setattr(weather.urllib.request, "urlopen", refuse)
-
-    with pytest.raises(RuntimeError, match="HTTP 400.*Invalid value"):
-        http_get("https://example.invalid/v1/forecast")
 
 
 def write_weather_file(folder, name, hourly):

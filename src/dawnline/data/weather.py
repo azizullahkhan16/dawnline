@@ -4,9 +4,7 @@ import argparse
 import json
 import logging
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date
@@ -15,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 
 from dawnline.config import Region, WeatherStation, current_region
-from dawnline.data.snapshots import RAW_DIR
+from dawnline.data.snapshots import RAW_DIR, http_get, save_download
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +65,6 @@ ACTUAL = Dataset(
     history_starts_empty=False,
 )
 
-REQUEST_TIMEOUT_SECONDS = 120
-
 # Open-Meteo's free tier allows 600 calls a minute and counts a long request as several. One
 # station-year measured 26 calls for the forecasts and 13 for actual weather. Four seconds
 # apart is at most 15 requests, about 390 calls, a minute.
@@ -97,16 +93,6 @@ def request_url(dataset: Dataset, station: WeatherStation, start: date, end: dat
     return f"{dataset.endpoint}?{query}"
 
 
-def http_get(url: str) -> bytes:
-    """The body of a GET request; raises RuntimeError with the server's reason on an HTTP error."""
-    try:
-        with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            return response.read()
-    except urllib.error.HTTPError as error:
-        reason = error.read().decode(errors="replace")
-        raise RuntimeError(f"HTTP {error.code} from {url}: {reason}") from error
-
-
 def download_weather(
     region: Region,
     start: date,
@@ -128,13 +114,7 @@ def download_weather(
                 if path.exists():
                     logger.info("kept  %s", path)
                     continue
-                body = fetch(request_url(dataset, station, span_start, span_end))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                # Written under another name first: a file cut short by a crash would otherwise
-                # be taken as done on the next run.
-                partial = path.with_suffix(".partial")
-                partial.write_bytes(body)
-                partial.replace(path)
+                save_download(path, fetch(request_url(dataset, station, span_start, span_end)))
                 logger.info("saved %s", path)
                 saved.append(path)
                 sleep(SECONDS_BETWEEN_REQUESTS)
@@ -174,7 +154,11 @@ def main() -> None:
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    saved = download_weather(current_region(), args.start, args.end, args.snapshot_dir)
+    try:
+        saved = download_weather(current_region(), args.start, args.end, args.snapshot_dir)
+    except RuntimeError as error:
+        # A refused or unreachable download is for the reader to act on, so no traceback.
+        raise SystemExit(f"error: {error}") from None
     logger.info("%d new files in %s", len(saved), args.snapshot_dir)
 
 

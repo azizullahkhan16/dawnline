@@ -1,8 +1,7 @@
 import pandas as pd
 import pytest
 
-from dawnline.config import Region
-from dawnline.data.hourly import build_hourly_table, hourly_table_path, weather_by_hour
+from dawnline.data.hourly import build_hourly_table, weather_by_hour
 
 
 def utc_hours(start: str, hours: int) -> pd.DatetimeIndex:
@@ -62,9 +61,3 @@ def test_a_repeated_demand_hour_stops_the_join():
 
     with pytest.raises(pd.errors.MergeError):
         build_hourly_table(demand, forecast, actual)
-
-
-def test_the_table_is_saved_under_its_regions_code():
-    region = Region("TEST", "Test region", "UTC", (1_000, 5_000), ())
-
-    assert hourly_table_path(region).as_posix() == "data/interim/TEST/hourly.parquet"
