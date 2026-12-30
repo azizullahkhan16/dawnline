@@ -37,14 +37,14 @@ This project is judged on the system, not on a record-breaking model. Many publi
 |---|---|---|---|
 | EIA-930 bulk files | Hourly demand, operator's demand forecast, generation, per balancing authority. One CSV per half-year, about 47 MB. | Free download, **no key or account**. Public domain. | Files for 2024 and 2026 return OK. The current file was updated on 27 Dec 2026. |
 | EIA API v2 | The same data, hour by hour | Free key by email. 5,000 rows per request. | Optional. Only needed if we want hourly instead of daily updates. |
-| Open-Meteo | Weather forecasts and history (temperature drives demand) | Free without a key for non-commercial use, up to 10,000 calls a day. Licence CC-BY 4.0, credit required. | Live, archive and historical-forecast endpoints all answered without a key. |
+| Open-Meteo | Weather forecasts and history (temperature drives demand) | Free without a key for non-commercial use, up to 10,000 calls a day. Licence CC-BY 4.0, credit required. | Live, archive, historical-forecast and previous-runs endpoints all answered without a key. |
 
 Two data rules that shape the design:
 
-- **Train on forecast weather, not actual weather.** At prediction time we only have a forecast. Open-Meteo keeps past forecasts from about 2022, and forecasts "as issued 1 to 7 days ahead" from January 2024. **To verify:** their pricing FAQ says historical APIs need a paid plan, but the endpoint answered without one.
+- **Train on forecast weather, not actual weather.** At prediction time we only have a forecast. Use Open-Meteo's Previous Runs API, which gives each hour's value as it was predicted 1 to 7 days before (`temperature_2m_previous_day1` and so on). Most models are kept from January 2024; only GFS temperature goes back to March 2021. Do not use the Historical Forecast API for this: it joins the first hours of each model run into one series, so it is close to actual weather, not a day-ahead forecast. Confirmed 30 December 2026: Open-Meteo's pricing table lists both APIs as included in the free non-commercial tier, and the FAQ line about needing a paid plan is about the paid Standard plan. Tested without a key: one year of 12 hourly series for one place answered, cost 31 of the 10,000 daily calls, and its data began on 19 January 2024.
 - **EIA revises past values.** Each download is stored unchanged with its date, so any training run can be reproduced.
 
-The region is chosen in Phase 1 after checking data quality for a few candidates.
+The region is ISNE (ISO New England), chosen on 30 December 2026 after checking data quality for five candidates. The reasons are in section 5.
 
 ## 4. Architecture
 
@@ -123,6 +123,7 @@ dawnline/
 ├── docs/                     plan, architecture, decision records
 ├── notebooks/                exploration only, numbered
 ├── src/dawnline/             all Python logic
+│   ├── config.py             settings read from environment variables
 │   ├── data/                 fetch and validate
 │   ├── features/
 │   ├── training/
@@ -160,6 +161,7 @@ Rules:
 - `infra/` creates the cluster; `deploy/` is what runs on it, and is the only folder Argo CD reads.
 - Folders under `deploy/platform/` are named after the tool, for example `kubeflow-pipelines/`, `seaweedfs/`, `postgresql/`. Each deploys into the namespace the table above gives for that tool, and has one Argo CD application in `deploy/apps/`.
 - A folder is created when its first file arrives. No empty placeholders.
+- Notebooks are committed without their outputs; the `nbstripout` commit hook removes them. The charts in the first notebook came to 511 KB, over the 500 KB limit on committed files, and they change on every run. What a notebook found is written in its text cells and in this plan.
 
 One departure from convention: Argo CD's best practices recommend a separate Git repository for Kubernetes config. Everything stays in one repo here because it is easier to follow and to show for a one-person project; a team would move `deploy/` to its own repo.
 
@@ -173,6 +175,7 @@ Each becomes a short decision record in the repo. These are good interview mater
 - **No Spark.** A half-year of data for all regions is 47 MB. pandas is enough, and saying why is a better answer than using Spark for show.
 - **No feature store at first.** Features here are time lags and weather, computed in one place. Feast 0.69 is a stretch goal, added only if a real need appears.
 - **Kubeflow over Airflow.** They were close in postings (29% and 24%). Kubeflow is ML-specific and Kubernetes-native. Airflow 3.4.1 is the fallback if Kubeflow is unstable on this laptop.
+- **One region, ISNE, with the region as a setting.** Decided 30 December 2026. `notebooks/01_explore_eia.ipynb` compared ERCO, PJM, NYIS, ISNE and CISO on EIA data for 2024 to 2026. ISNE (ISO New England) has 32 hours without demand out of 26,256, of which 24 are the last day, not yet filled by EIA; 8 hours repaired by EIA; no hour of zero demand (NYIS has 11); and an operator forecast for every hour, with an error of 2.81% that stays between 2.5% and 3.1% in each year, so it is a fair benchmark (CISO's is 8.11% and rising). ERCO was the alternative: the lowest operator error (2.10%), but a 48-hour outage in its data and 48 hours with no forecast. The region is read from the `DAWNLINE_REGION` environment variable in `src/dawnline/config.py` and defaults to ISNE, so no other code names a region. A second region is added there after its data has been checked the same way and its weather points chosen. That per-region work is the cost, not the volume: all 64 regions together are 1.6 million rows.
 - **Accuracy is monitored with real outcomes, drift is the early warning.** Actual demand arrives the next day, so we can measure true error daily. Many use cases can't; this one can.
 - **Gateway API, not Ingress, in front of the models.** Decided 30 December 2026. KServe's Standard mode needs one or the other, and its docs recommend Gateway API; their Ingress example uses Istio, which is heavy for a laptop. Envoy Gateway is the implementation their example uses. KServe 0.21.0 lists Envoy Gateway 1.8.1, but 1.8 supports Kubernetes only up to 1.35 and reached end of life in November 2026, so we run 1.10.1, which supports our 1.36. Verified on the cluster on 30 December 2026: all three tools install, the gateway reports ready, and a sample LightGBM model answered a request sent through it. On the laptop the proxy's Service is ClusterIP and is reached by port-forward, because kind has no load balancer.
 - **Networking is its own layer, installed before the tools.** Decided 30 December 2026. cert-manager, Envoy Gateway and one shared gateway (`platform-gateway`) are installed by `scripts/networking.sh`, not by any tool's script. A tool that depends on them, KServe first, has its own script, which checks that the layer is ready and stops before changing anything if it is not; `networking.sh uninstall` in turn refuses while such a tool is installed. Reasons: the gateway and certificates are shared infrastructure that the Kubeflow, MLflow and Grafana pages can use later, and a tool started without them fails in confusing ways (KServe's controller hangs waiting for its certificate).
@@ -200,7 +203,7 @@ Prove the risky parts work on this laptop before building on them.
 - Install Kubeflow Pipelines and run a sample pipeline.
 - Install KServe in Standard mode and serve a sample LightGBM model.
 - Measure memory with everything running. Measured 30 December 2026, idle, with Kubeflow Pipelines, cert-manager, Envoy Gateway, KServe and one sample model: control-plane node 2.1 GB, worker node 2.6 GB, of the 15.4 GB Docker has. No pipeline was running at the time.
-- Confirm the Open-Meteo historical forecast access question.
+- Confirm the Open-Meteo historical forecast access question. Confirmed 30 December 2026: free for non-commercial use without a key; details under "Train on forecast weather" above.
 
 **Learn:**
 - How kind runs Kubernetes nodes as Docker containers, and how WSL 2 limits the memory Docker can use.
@@ -218,7 +221,7 @@ Prove the risky parts work on this laptop before building on them.
 
 ### Phase 1: business case, data, first model (22 h, was 16)
 - Write the one-page problem statement and cost model.
-- Download EIA history and weather. Pick the region.
+- Download EIA history and weather. Pick the region. Picked 30 December 2026: ISNE. EIA history for 2024 to 2026 is downloaded; weather is not yet.
 - Write data checks (ranges, gaps, duplicates, time zones).
 - Build features: hour, weekday, holidays, demand lags, forecast temperature.
 - Measure the two baselines, then train LightGBM with time-ordered validation (never random splits).
@@ -389,7 +392,7 @@ Namespaces: [Kubernetes namespaces](https://kubernetes.io/docs/concepts/overview
 
 Repository layout: [Python src layout](https://packaging.python.org/en/latest/discussions/src-layout-vs-flat-layout/), [pytest good practices](https://docs.pytest.org/en/stable/explanation/goodpractices.html), [Cookiecutter Data Science](https://cookiecutter-data-science.drivendata.org/), [GitHub workflows](https://docs.github.com/en/actions/writing-workflows/about-workflows), [Terraform module structure](https://developer.hashicorp.com/terraform/language/modules/develop/structure), [Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/), [Argo CD best practices](https://argo-cd.readthedocs.io/en/stable/user-guide/best_practices/), [Argo CD cluster bootstrapping](https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-bootstrapping/)
 
-Data: [EIA open data documentation](https://www.eia.gov/opendata/documentation.php), [EIA FAQ](https://www.eia.gov/opendata/faqs.php), [EIA reuse terms](https://www.eia.gov/about/copyrights_reuse.php), [Open-Meteo terms](https://open-meteo.com/en/terms), [Open-Meteo historical forecast API](https://open-meteo.com/en/docs/historical-forecast-api), [Open-Meteo pricing](https://open-meteo.com/en/pricing)
+Data: [EIA open data documentation](https://www.eia.gov/opendata/documentation.php), [EIA FAQ](https://www.eia.gov/opendata/faqs.php), [EIA reuse terms](https://www.eia.gov/about/copyrights_reuse.php), [Open-Meteo terms](https://open-meteo.com/en/terms), [Open-Meteo historical forecast API](https://open-meteo.com/en/docs/historical-forecast-api), [Open-Meteo previous runs API](https://open-meteo.com/en/docs/previous-runs-api), [Open-Meteo pricing](https://open-meteo.com/en/pricing)
 
 Accuracy benchmarks (individual projects, not peer-reviewed): [electricity-demand-forecasting](https://github.com/brianravelo28/electricity-demand-forecasting), [beat-the-grid](https://github.com/MaxListon/beat-the-grid), [balancing-authority](https://github.com/Jeneidi/balancing-authority), [gridpulse](https://github.com/adwitiyashukla/gridpulse)
 

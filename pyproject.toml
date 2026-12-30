@@ -9,7 +9,10 @@ authors = [
     { name = "Azizullah Khan", email = "aziz.bin.aman16@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pandas>=3.1.2",
+    "pyarrow>=27.0.0",
+]
 
 [project.scripts]
 dawnline = "dawnline:main"
@@ -20,6 +23,8 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "jupyterlab>=4.7.0",
+    "matplotlib>=3.11.2",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "ruff>=0.17.8",
