@@ -11,7 +11,7 @@ def test_region_defaults_to_isne(monkeypatch):
 
 
 def test_region_is_read_from_the_environment(monkeypatch):
-    second_region = Region(code="TEST", name="Test region", time_zone="UTC")
+    second_region = Region(code="TEST", name="Test region", time_zone="UTC", weather_stations=())
     monkeypatch.setitem(REGIONS, "TEST", second_region)
     monkeypatch.setenv(REGION_ENV_VAR, "TEST")
     assert current_region() is second_region
@@ -26,3 +26,13 @@ def test_unknown_region_is_rejected_with_the_known_ones_listed(monkeypatch):
 @pytest.mark.parametrize("region", REGIONS.values(), ids=lambda region: region.code)
 def test_region_time_zone_exists(region):
     ZoneInfo(region.time_zone)
+
+
+@pytest.mark.parametrize("region", REGIONS.values(), ids=lambda region: region.code)
+def test_region_weather_stations_are_distinct_places_on_the_map(region):
+    stations = region.weather_stations
+
+    assert stations
+    assert len({station.code for station in stations}) == len(stations)
+    assert all(-90 <= station.latitude <= 90 for station in stations)
+    assert all(-180 <= station.longitude <= 180 for station in stations)

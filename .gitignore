@@ -22,7 +22,8 @@ kubeconfig
 *.kubeconfig
 
 # Data and models live in object storage, not in Git.
-data/
+# The leading slash limits this to the top-level folder; src/dawnline/data/ is code.
+/data/
 *.parquet
 *.lgb
 *.pkl
