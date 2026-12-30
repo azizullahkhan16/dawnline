@@ -20,7 +20,8 @@ repository today.
 | Networking layer: cert-manager and one shared gateway (Envoy Gateway) | Working |
 | KServe 0.21.0, ready to serve models | Working |
 | Data download, data checks and model inputs for ISO New England | Working |
-| First model and baselines | Planned |
+| Baselines scored on a held-out year | Working |
+| First model | Planned |
 | Argo CD, MLflow, shared object storage, CI/CD | Planned |
 | Monitoring and automated retraining | Planned |
 
@@ -229,6 +230,17 @@ have not been run on macOS or Linux.
    ```bash
    uv run python -m dawnline.features.build
    ```
+
+7. Score the two baselines a model has to beat: the same hour one week ago, and the grid
+   operator's own forecast. It prints the average error for each quarter of 2025, which is
+   where models will be compared, and for 2026, which is held out for the final score.
+
+   ```bash
+   uv run python -m dawnline.training.evaluate
+   ```
+
+   With the downloads above, on 2026 the operator's forecast is 3.15% off on average and
+   "same hour last week" is 10.88% off.
 
 The region is read from the environment variable `DAWNLINE_REGION`. Only `ISNE` is defined so
 far, in `src/dawnline/config.py`; no other region has been tried.
