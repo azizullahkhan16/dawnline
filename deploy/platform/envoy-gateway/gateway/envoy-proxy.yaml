@@ -1,0 +1,14 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: platform-gateway
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        # ClusterIP, not the default LoadBalancer: kind has no load balancer to give the Service
+        # an address. From the laptop it is reached with scripts/networking.sh forward. In a
+        # cloud, delete this file and its reference in gateway.yaml.
+        type: ClusterIP

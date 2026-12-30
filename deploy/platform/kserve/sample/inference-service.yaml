@@ -1,0 +1,19 @@
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: lightgbm-iris
+  namespace: kserve-sample
+spec:
+  predictor:
+    model:
+      modelFormat:
+        name: lightgbm
+      # v2 (the Open Inference Protocol), not the default v1: several model servers share it,
+      # so a client written against it does not depend on KServe's own older format.
+      protocolVersion: v2
+      # Named because three installed runtimes can serve LightGBM, and KServe's docs say that
+      # v2 without a named runtime goes to MLServer. This is KServe's own LightGBM server.
+      runtime: kserve-lgbserver
+      # KServe's public example model. The pod downloads it when it starts, so the cluster
+      # needs internet access.
+      storageUri: gs://kfserving-examples/models/lightgbm/v2/iris

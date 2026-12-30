@@ -1,0 +1,17 @@
+# KServe, step 2 of 2: the built-in model servers ("serving runtimes"), such as the LightGBM
+# one. Apply ../controller first and wait for it: its webhook checks each runtime.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # Keep this version the same as in ../controller/kustomization.yaml.
+  - https://github.com/kserve/kserve/releases/download/v0.21.0/kserve-cluster-resources.yaml
+patches:
+  # Settings for LLM serving, whose controller ../controller leaves out.
+  - target:
+      kind: LLMInferenceServiceConfig
+    patch: |-
+      $patch: delete
+      apiVersion: serving.kserve.io/v1alpha2
+      kind: LLMInferenceServiceConfig
+      metadata:
+        name: unused

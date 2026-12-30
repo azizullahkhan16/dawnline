@@ -1,0 +1,5 @@
+# Its own namespace, so deleting the sample removes everything it created.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kserve-sample

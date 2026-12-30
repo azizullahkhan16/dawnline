@@ -1,0 +1,61 @@
+# KServe, step 1 of 2: its resource types (CRDs), controller and settings. Step 2 is ../runtimes.
+# Needs the networking layer first (scripts/networking.sh): cert-manager for its webhook
+# certificate and the shared gateway for model traffic. Installed by scripts/kserve.sh, which
+# refuses to start without them.
+#
+# Apply with --server-side, which KServe's install guide requires. A normal apply stores a copy
+# of each object in an annotation, Kubernetes caps annotations at 262144 bytes, and the
+# InferenceService CRD alone is 639 KB.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # The release file does not create its own namespace.
+  - namespace.yaml
+  - https://github.com/kserve/kserve/releases/download/v0.21.0/kserve.yaml
+patches:
+  - path: inferenceservice-config.yaml
+
+  # The release file also installs the controllers and node agents for three features this
+  # project does not use: LLM serving, the local model cache and the kernel cache. The last two
+  # are switched off in KServe's own settings, and LLM serving needs tools we do not install.
+  # What remains matches KServe's own KServe-only variant (config/overlays/standalone/kserve),
+  # which cannot be used directly because its images are tagged "latest".
+  # Their CRDs, roles and services are left in place; nothing runs from them.
+  - target:
+      kind: Deployment
+      name: llmisvc-controller-manager|kserve-localmodel-controller-manager
+    patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: unused
+  - target:
+      kind: DaemonSet
+      name: kserve-localmodelnode-agent|kserve-kernelcachenode-agent
+    patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: unused
+  # These webhooks call the controllers removed above. Left in, they would block every request
+  # for their resource types with a connection error.
+  - target:
+      kind: ValidatingWebhookConfiguration
+      name: llminferenceservice.serving.kserve.io|llminferenceserviceconfig.serving.kserve.io|localmodelcache.serving.kserve.io
+    patch: |-
+      $patch: delete
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: ValidatingWebhookConfiguration
+      metadata:
+        name: unused
+  - target:
+      kind: MutatingWebhookConfiguration
+      name: llminferenceservice.serving.kserve.io
+    patch: |-
+      $patch: delete
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: MutatingWebhookConfiguration
+      metadata:
+        name: unused
