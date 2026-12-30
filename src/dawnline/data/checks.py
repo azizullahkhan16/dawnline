@@ -147,6 +147,14 @@ def broken_rules(frame: pd.DataFrame, schema: pa.DataFrameSchema) -> pd.DataFram
     return pd.DataFrame(columns=["column", "check", "failures", "example"])
 
 
+def validated(frame: pd.DataFrame, schema: pa.DataFrameSchema) -> pd.DataFrame:
+    """The frame itself if it breaks no rule; raises ValueError listing the rules it breaks."""
+    broken = broken_rules(frame, schema)
+    if not broken.empty:
+        raise ValueError(f"The data breaks these rules:\n{broken.to_string(index=False)}")
+    return frame
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     region = current_region()
