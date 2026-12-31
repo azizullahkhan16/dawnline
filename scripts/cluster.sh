@@ -217,6 +217,12 @@ cmd_info() {
     --field-selector=status.phase!=Running,status.phase!=Succeeded
 
   echo
+  echo "== Argo CD applications =="
+  # Fails while Argo CD is not installed, which is the case between the two Terraform applies.
+  kubectl --context "${KUBE_CONTEXT}" get applications.argoproj.io -n argocd 2>/dev/null ||
+    echo "Argo CD is not installed yet."
+
+  echo
   echo "== Memory and CPU per node container =="
   docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' "${running[@]}"
 

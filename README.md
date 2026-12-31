@@ -27,7 +27,8 @@ repository today.
 | The model scored on a held-out year, and an accuracy target | Working |
 | Checks on every pull request: hooks, tests and a scan for secrets | Working |
 | Cluster created by Terraform, with Argo CD 3.6.7 installed | Working |
-| Argo CD managing the tools, MLflow, shared object storage, image builds | Planned |
+| cert-manager installed from Git and kept in sync by Argo CD | Working |
+| Argo CD managing the other tools, MLflow, shared object storage, image builds | Planned |
 | Monitoring and automated retraining | Planned |
 
 The full plan, with the reason for every tool choice, is in [docs/PLAN.md](docs/PLAN.md).
@@ -138,8 +139,9 @@ cd dawnline
    ./scripts/kubeflow-pipelines.sh install
    ```
 
-3. Install the networking layer: cert-manager for certificates, and Envoy Gateway with one
-   shared gateway as the entry point into the cluster.
+3. Install the networking layer: Envoy Gateway with one shared gateway as the entry point into
+   the cluster. The script first waits for cert-manager, which issues certificates and which
+   Argo CD has been installing since step 1.
 
    ```bash
    ./scripts/networking.sh install
@@ -156,10 +158,11 @@ Steps 2 and 3 do not depend on each other. Step 4 depends on step 3.
 
 ### Check that it works
 
-**Argo CD.** It is installed but manages nothing yet. Its four deployments should show `1/1`:
+**Argo CD.** It installs cert-manager on its own, a minute or two after the cluster is created.
+Both applications should show `Synced` and `Healthy`:
 
 ```bash
-kubectl --context kind-dawnline -n argocd get deployments
+kubectl --context kind-dawnline -n argocd get applications
 ```
 
 **Pipelines.** Open the UI at http://localhost:8080 and create a run from one of the two tutorial
@@ -192,7 +195,7 @@ The gateway `platform-gateway` should show `True` under `PROGRAMMED`, and the de
 | `./scripts/kubeflow-pipelines.sh uninstall` | Removes Kubeflow Pipelines, keeps its data |
 | `./scripts/networking.sh status` | cert-manager, Envoy Gateway, the gateway and the routes attached to it |
 | `./scripts/networking.sh forward` | Opens the gateway at http://localhost:8081, where served models are reached |
-| `./scripts/networking.sh uninstall` | Removes the networking layer; refuses while KServe is installed |
+| `./scripts/networking.sh uninstall` | Removes the gateway and Envoy Gateway, not cert-manager; refuses while KServe is installed |
 | `./scripts/kserve.sh status` | KServe's controller and every served model |
 | `./scripts/kserve.sh uninstall` | Removes KServe and every served model, keeps the networking layer |
 
@@ -206,7 +209,7 @@ Every script prints its full help when run with `help`.
 |---|---|
 | `infra/terraform/storage` | The Docker volume `dawnline-data`, which outlives the cluster |
 | `infra/terraform/cluster` | The kind cluster: node image, two workers, and the data volume mounted into each |
-| `infra/terraform/bootstrap` | The `retained` storage class, and Argo CD 3.6.7 from its Helm chart |
+| `infra/terraform/bootstrap` | The `retained` storage class, Argo CD 3.6.7 from its Helm chart, and Argo CD's root application |
 
 They are separate for two reasons. The volume must survive when the cluster is destroyed, so
 it has a record of its own. And the third folder needs a cluster that already exists. Running
@@ -217,6 +220,35 @@ Each folder keeps a `terraform.tfstate` file, Terraform's record of what it crea
 are ignored by Git, and the cluster's one holds the cluster's admin key, so do not commit or
 share it. If a state file is lost, `./scripts/cluster.sh delete` still removes the cluster, and
 `create` builds it again and imports the volume.
+
+## What Argo CD manages
+
+Argo CD installs tools from this repository on GitHub and keeps them as the repository says.
+Terraform creates one application, `root`, which reads `deploy/apps/`. Every file there is one
+more application, and each points at a tool's folder under `deploy/platform/`.
+
+| Application | Installs | From |
+|---|---|---|
+| `root` | The applications below | `deploy/apps/` |
+| `cert-manager` | cert-manager 1.22.0 | `deploy/platform/cert-manager/` |
+
+Both belong to the Argo CD project `platform`, which allows only this repository as the source
+and only this cluster as the target. The other tools are still installed by their scripts and
+move to Argo CD one at a time.
+
+- Argo CD reads GitHub, not your local folder. A change takes effect after it is pushed, and
+  within two to three minutes, which is how often Argo CD looks.
+- A change made by hand in the cluster is undone, and removing a file from `deploy/apps/`
+  uninstalls that tool.
+- It reads the `master` branch. To try a branch before merging it, name it when creating the
+  cluster, or again later on a running cluster:
+
+  ```bash
+  TF_VAR_repo_revision=my-branch ./scripts/cluster.sh create
+  ```
+
+  Run `./scripts/cluster.sh create` without it to go back to `master`. A fork is used the
+  same way, with `TF_VAR_repo_url`.
 
 ## Data that survives a rebuild
 
@@ -406,6 +438,7 @@ dawnline/
 ├── docs/                 plan and architecture
 ├── notebooks/            data exploration, committed without outputs
 ├── infra/terraform/      data volume, cluster, storage class and Argo CD
+├── deploy/apps/          one Argo CD application per tool
 ├── deploy/platform/      what runs on the cluster, one folder per tool
 ├── scripts/              Bash helpers for setup
 ├── src/dawnline/         Python package

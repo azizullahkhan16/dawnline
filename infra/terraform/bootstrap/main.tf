@@ -50,3 +50,80 @@ resource "helm_release" "argocd" {
     notifications = { enabled = false }
   })]
 }
+
+# The one Argo CD application that Terraform creates, and the project it belongs to. The
+# application reads deploy/apps, where every other application is a file, so from here on a
+# tool is added, changed or removed with a Git commit.
+resource "helm_release" "root_application" {
+  name       = "root-application"
+  repository = "oci://ghcr.io/argoproj/argo-helm"
+  # A chart of its own, not the extraObjects value of the chart above: Helm checks every object
+  # against the cluster before it installs anything, and the Application type does not exist
+  # until Argo CD is installed.
+  chart   = "argocd-apps"
+  version = "2.0.10"
+
+  namespace = helm_release.argocd.namespace
+
+  values = [yamlencode({
+    # Argo CD's built-in project, default, allows any repository and any cluster, and its
+    # docs recommend a dedicated project with explicit permissions.
+    projects = {
+      platform = {
+        namespace   = helm_release.argocd.namespace
+        description = "Tools the platform is made of, installed from this repository into this cluster."
+        sourceRepos = [var.repo_url]
+        # Any namespace: each tool is installed into its own.
+        destinations = [{ server = "https://kubernetes.default.svc", namespace = "*" }]
+        # A project allows no cluster-wide objects unless they are listed. The tools bring
+        # namespaces, CRDs, cluster roles and webhooks, so every kind is allowed.
+        clusterResourceWhitelist = [{ group = "*", kind = "*" }]
+      }
+    }
+
+    applications = {
+      root = {
+        namespace = helm_release.argocd.namespace
+        # Deleting this application also deletes the applications it created; without the
+        # finalizer they are left behind with nothing managing them (Argo CD, app deletion).
+        finalizers = ["resources-finalizer.argocd.argoproj.io"]
+        project    = "platform"
+
+        source = {
+          repoURL        = var.repo_url
+          targetRevision = var.repo_revision
+          path           = "deploy/apps"
+
+          kustomize = {
+            # Every application file in deploy/apps names a repository and a revision of its
+            # own. They are overwritten here, so that both are set in one place and a feature
+            # branch or a fork is deployed as a whole, not mixed with master.
+            patches = [{
+              target = { group = "argoproj.io", kind = "Application" }
+              patch = yamlencode([
+                { op = "replace", path = "/spec/source/repoURL", value = var.repo_url },
+                { op = "replace", path = "/spec/source/targetRevision", value = var.repo_revision },
+              ])
+            }]
+          }
+        }
+
+        destination = {
+          # The cluster Argo CD itself runs in.
+          server    = "https://kubernetes.default.svc"
+          namespace = helm_release.argocd.namespace
+        }
+
+        syncPolicy = {
+          # The default is to only report a difference and wait for a manual sync.
+          automated = {
+            # Removing an application's file from deploy/apps removes the application.
+            prune = true
+            # A change made by hand in the cluster is undone.
+            selfHeal = true
+          }
+        }
+      }
+    }
+  })]
+}

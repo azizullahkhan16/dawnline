@@ -1,0 +1,28 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cert-manager
+  # Argo CD only acts on applications in its own namespace.
+  namespace: argocd
+  finalizers:
+    # Removing this file uninstalls cert-manager; without the finalizer only the application
+    # is removed and cert-manager keeps running with nothing managing it.
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  # Created by infra/terraform/bootstrap. It allows only this repository and this cluster.
+  project: platform
+  source:
+    # Both are replaced by the root application with the values Terraform was given
+    # (infra/terraform/bootstrap), so a branch or a fork is deployed as a whole.
+    repoURL: https://github.com/azizullahkhan16/dawnline.git
+    targetRevision: master
+    path: deploy/platform/cert-manager
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    # The default is to only report a difference and wait for a manual sync.
+    automated:
+      prune: true
+      # A change made by hand in the cluster is undone.
+      selfHeal: true
