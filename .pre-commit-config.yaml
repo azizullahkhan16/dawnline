@@ -19,6 +19,23 @@ repos:
       - id: check-merge-conflict
       - id: detect-private-key
 
+  # detect-private-key above knows only key files; gitleaks also finds passwords, API keys
+  # and tokens.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+      # The hook above reads only what is staged, so `pre-commit run --all-files` in CI checks
+      # nothing with it. This copy is the same command without `--pre-commit --staged`, so it
+      # reads every commit: a secret that was committed and then removed is still in the
+      # history. It runs only when asked for by name (.github/workflows/ci.yml). `--redact`
+      # stays because the logs of a public repo can be read by anyone.
+      - id: gitleaks
+        alias: gitleaks-history
+        name: Detect hardcoded secrets in every commit
+        entry: gitleaks git --redact --verbose
+        stages: [manual]
+
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.8
     hooks:

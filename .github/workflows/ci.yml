@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    # Only master: a branch is already checked through its pull request, and a cache saved by a
+    # run on master is the one every pull request can read.
+    branches: [master]
+
+# The checks only read the code. Left out, the token gets whatever the repository's default allows.
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    # A named release, not ubuntu-latest, which moves to the next release without a change here.
+    runs-on: ubuntu-24.04
+    # GitHub stops a job after 6 hours by default; a hung step should not hold a runner that long.
+    # 10 minutes covers a first run with no cache: building gitleaks took 4 on a laptop.
+    timeout-minutes: 10
+    steps:
+      # Each action is pinned to a commit, with its release in the comment: a tag can be moved
+      # to different code, a commit cannot (GitHub's secure-use guide).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The default leaves the job's token in .git/config for every later step; nothing here pushes.
+          persist-credentials: false
+          # Every commit, for the secret scan of the history below; the default fetches only the newest.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # The release the README names as tested; the default is whichever is newest that day.
+          version: "0.14.0"
+      # The gitleaks hook is built from source with a downloaded Go, which took 4 minutes on a
+      # laptop. The key changes when a hook version changes, so a stale build is never restored.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      # --locked: stop if uv.lock no longer matches pyproject.toml, where a plain sync would rewrite it.
+      - run: uv sync --locked
+      # Some hooks fix files; without the diff the log says only that a file was changed.
+      - run: uv run pre-commit run --all-files --show-diff-on-failure
+      # --all-files only so that pre-commit does not skip the hook for having no files to check.
+      - run: uv run pre-commit run --hook-stage manual --all-files gitleaks-history
+
+  test:
+    runs-on: ubuntu-24.04
+    # The tests took 4.5 minutes on a fresh clone on a laptop.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      - run: uv sync --locked
+      - run: uv run pytest

@@ -386,6 +386,24 @@ uv run pytest
 uv run pre-commit install
 ```
 
+The hooks run on every commit. One of them, [gitleaks](https://github.com/gitleaks/gitleaks),
+stops a commit that adds a password, API key or token.
+
+- The first commit takes a few minutes, once: pre-commit downloads Go and builds gitleaks.
+  It took 4 minutes on the test laptop.
+- If it stops a commit for a value that is not a secret, add `# gitleaks:allow` at the end
+  of that line.
+
+GitHub Actions runs the hooks and the tests on Ubuntu 24.04 for every pull request and for
+every push to `master`, and scans every commit for secrets; see
+[.github/workflows/ci.yml](.github/workflows/ci.yml). To run the same two checks before you
+push:
+
+```bash
+uv run pre-commit run --all-files
+uv run pytest
+```
+
 ## Known limits
 
 - **Rootless Docker, or a moved Docker data folder:** `infra/kind/cluster.yaml` expects Docker's
