@@ -26,7 +26,8 @@ repository today.
 | Inputs chosen (32) and model settings tuned with Optuna | Working |
 | The model scored on a held-out year, and an accuracy target | Working |
 | Checks on every pull request: hooks, tests and a scan for secrets | Working |
-| Argo CD, MLflow, shared object storage, image builds | Planned |
+| Cluster created by Terraform, with Argo CD 3.6.7 installed | Working |
+| Argo CD managing the tools, MLflow, shared object storage, image builds | Planned |
 | Monitoring and automated retraining | Planned |
 
 The full plan, with the reason for every tool choice, is in [docs/PLAN.md](docs/PLAN.md).
@@ -99,7 +100,7 @@ A diagram with numbered steps is in `docs/architecture.html`; open it in a brows
 | Tool | Version | Notes |
 |---|---|---|
 | Docker | Docker Desktop (WSL 2 on Windows) or Docker Engine | Tested with 15 GB of memory given to Docker |
-| [kind](https://kind.sigs.k8s.io/) | 0.33.0 | The cluster config pins the node image this release lists |
+| [Terraform](https://developer.hashicorp.com/terraform/install) | 1.14 or newer; tested with 1.14.4 | Creates the data volume, the cluster, the storage class and Argo CD. It downloads kind and Helm as providers, so neither needs installing |
 | [kubectl](https://kubernetes.io/docs/tasks/tools/) | 1.35 to 1.37 | The cluster runs Kubernetes 1.36.4 |
 | Git | any recent | kubectl uses it to download the Kubeflow manifests |
 | Bash | 3.2 or newer | The Bash that macOS ships is enough. On Windows, use Git Bash |
@@ -107,9 +108,9 @@ A diagram with numbered steps is in `docs/architecture.html`; open it in a brows
 
 The cluster also needs internet access, to download images.
 
-Tested on Windows 11 with Docker Desktop and Git Bash. The cluster and Kubeflow scripts are also
-checked on Bash 3.2, but the full setup has not been run on macOS or Linux yet; see
-[Known limits](#known-limits).
+Tested on Windows 11 with Docker Desktop and Git Bash. The Kubeflow script is also checked on
+Bash 3.2, and so was the cluster script before it began calling Terraform. The full setup has
+not been run on macOS or Linux yet; see [Known limits](#known-limits).
 
 ### Steps
 
@@ -120,11 +121,16 @@ git clone https://github.com/azizullahkhan16/dawnline.git
 cd dawnline
 ```
 
-1. Create the cluster: one control-plane node and one worker.
+1. Create the cluster, one control-plane node and two workers, and install Argo CD on it.
+   Terraform does both. It took two and a half minutes on the test laptop, most of it
+   downloading Argo CD's images.
 
    ```bash
    ./scripts/cluster.sh create
    ```
+
+   The cluster is added to `~/.kube/config` as the context `kind-dawnline`, which becomes the
+   current context. If you have set `KUBECONFIG`, it must name one existing file, not a list.
 
 2. Install Kubeflow Pipelines. The first install takes 10 to 15 minutes while images download.
 
@@ -149,6 +155,12 @@ cd dawnline
 Steps 2 and 3 do not depend on each other. Step 4 depends on step 3.
 
 ### Check that it works
+
+**Argo CD.** It is installed but manages nothing yet. Its four deployments should show `1/1`:
+
+```bash
+kubectl --context kind-dawnline -n argocd get deployments
+```
 
 **Pipelines.** Open the UI at http://localhost:8080 and create a run from one of the two tutorial
 pipelines that come preloaded. The command keeps running until you press Ctrl+C.
@@ -186,12 +198,32 @@ The gateway `platform-gateway` should show `True` under `PROGRAMMED`, and the de
 
 Every script prints its full help when run with `help`.
 
+## How the cluster is built
+
+`./scripts/cluster.sh create` runs Terraform in three folders, one after the other:
+
+| Folder | What it creates |
+|---|---|
+| `infra/terraform/storage` | The Docker volume `dawnline-data`, which outlives the cluster |
+| `infra/terraform/cluster` | The kind cluster: node image, two workers, and the data volume mounted into each |
+| `infra/terraform/bootstrap` | The `retained` storage class, and Argo CD 3.6.7 from its Helm chart |
+
+They are separate for two reasons. The volume must survive when the cluster is destroyed, so
+it has a record of its own. And the third folder needs a cluster that already exists. Running
+`create` again is safe: Terraform compares what exists with the files and adds only what is
+missing. A `dawnline-data` volume from before Terraform managed it is imported, not replaced.
+
+Each folder keeps a `terraform.tfstate` file, Terraform's record of what it created. The files
+are ignored by Git, and the cluster's one holds the cluster's admin key, so do not commit or
+share it. If a state file is lost, `./scripts/cluster.sh delete` still removes the cluster, and
+`create` builds it again and imports the volume.
+
 ## Data that survives a rebuild
 
 kind stores a node's disk inside the node's container and deletes it with the cluster. Here, data
-that must last is kept on a Docker volume named `dawnline-data`, which is mounted into the worker
-node. Volume claims that ask for the `retained` storage class get one fixed folder on that volume,
-so a rebuilt cluster finds the same data again.
+that must last is kept on a Docker volume named `dawnline-data`, which is mounted into every
+worker node. Volume claims that ask for the `retained` storage class get one fixed folder on that
+volume, so a rebuilt cluster finds the same data again, whichever worker a pod is placed on.
 
 In practice: delete the cluster, create it, install Kubeflow Pipelines again, and earlier pipeline
 runs are still listed.
@@ -202,6 +234,9 @@ To erase everything, including the data:
 ./scripts/cluster.sh delete
 docker volume rm dawnline-data
 ```
+
+The next `create` then makes a new, empty volume. Terraform itself refuses to delete the volume:
+`terraform destroy` in `infra/terraform/storage` stops with an error, on purpose.
 
 The volume is also lost if Docker's own data is reset or Docker is uninstalled.
 
@@ -370,7 +405,7 @@ Folders are added as their first file arrives. The full planned layout is in
 dawnline/
 ├── docs/                 plan and architecture
 ├── notebooks/            data exploration, committed without outputs
-├── infra/kind/           cluster config and the storage class
+├── infra/terraform/      data volume, cluster, storage class and Argo CD
 ├── deploy/platform/      what runs on the cluster, one folder per tool
 ├── scripts/              Bash helpers for setup
 ├── src/dawnline/         Python package
@@ -407,8 +442,11 @@ uv run pytest
 
 ## Known limits
 
-- **Rootless Docker, or a moved Docker data folder:** `infra/kind/cluster.yaml` expects Docker's
-  volumes under `/var/lib/docker/volumes`. Change the `hostPath` there to match your setup.
+- **Rootless Docker, or a moved Docker data folder:** not tested. The cluster takes the data
+  volume's folder from Docker itself, so no path should need changing.
+- **Terraform is tested on Windows only:** creating, stopping, starting and deleting the cluster
+  were run with Terraform 1.14.4 on Windows 11. The provider versions are locked for Linux and
+  macOS too, but nothing has been run there.
 - **Kubeflow Pipelines storage:** it currently uses the MySQL and SeaweedFS that ship with it. A
   shared object store replaces the bundled one in a later phase.
 - **LightGBM security advisory:** LightGBM 4.7.0, the newest release, has an open advisory
