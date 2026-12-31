@@ -25,7 +25,8 @@ repository today.
 | Feature analysis: which inputs the model relies on | Working |
 | Inputs chosen (32) and model settings tuned with Optuna | Working |
 | The model scored on a held-out year, and an accuracy target | Working |
-| Argo CD, MLflow, shared object storage, CI/CD | Planned |
+| Checks on every pull request: hooks, tests and a scan for secrets | Working |
+| Argo CD, MLflow, shared object storage, image builds | Planned |
 | Monitoring and automated retraining | Planned |
 
 The full plan, with the reason for every tool choice, is in [docs/PLAN.md](docs/PLAN.md).
@@ -211,7 +212,7 @@ command from the repository's root folder. The files go to `data/`, which Git ig
 
 Tested on Windows 11 only, for the default region (ISO New England, code `ISNE`) and the dates
 shown, with the downloads made on 30 December 2026. The code is plain Python, but these steps
-have not been run on macOS or Linux.
+have not been run on macOS or Linux. Their tests do pass on Ubuntu 24.04, in CI.
 
 1. Install Python and the packages.
 
