@@ -1,5 +1,6 @@
-# cert-manager: issues TLS certificates inside the cluster. Part of the networking layer, which
-# is installed by scripts/networking.sh before any tool that depends on it.
+# cert-manager: issues TLS certificates inside the cluster. Part of the networking layer.
+# Installed by Argo CD (deploy/apps/cert-manager.yaml); scripts/networking.sh waits for it
+# before installing the rest of the layer.
 # First user: KServe, whose admission webhooks serve with a certificate from here. KServe
 # 0.21.0 needs cert-manager 1.17.0 or newer (the dependencies page of KServe's docs).
 apiVersion: kustomize.config.k8s.io/v1beta1

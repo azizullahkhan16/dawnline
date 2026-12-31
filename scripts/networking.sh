@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Install, check, reach and remove the cluster's networking layer: cert-manager (certificates)
 # and Envoy Gateway with one shared gateway (the entry point into the cluster).
-# Tools that need it, such as KServe, are installed after it by their own scripts.
+# cert-manager is installed by Argo CD (deploy/apps/cert-manager.yaml); this script waits for
+# it and installs the rest.
+# Tools that need the layer, such as KServe, are installed after it by their own scripts.
 # Usage: scripts/networking.sh <install|status|forward|uninstall> [--yes]
 set -euo pipefail
 
@@ -9,6 +11,11 @@ set -euo pipefail
 # current context cannot send this install to another cluster.
 readonly KUBE_CONTEXT="kind-dawnline"
 readonly CERT_MANAGER_NAMESPACE="cert-manager"
+# Must match metadata in deploy/apps/cert-manager.yaml.
+readonly ARGOCD_NAMESPACE="argocd"
+readonly CERT_MANAGER_APPLICATION="cert-manager"
+# Argo CD reads Git every 2 to 3 minutes, so a new application can take that long to appear.
+readonly APPLICATION_APPEAR_SECONDS=300
 # Both must match metadata in deploy/platform/envoy-gateway/gateway/gateway.yaml.
 readonly GATEWAY_NAMESPACE="envoy-gateway-system"
 readonly GATEWAY_NAME="platform-gateway"
@@ -32,14 +39,16 @@ usage() {
 Usage: scripts/networking.sh <command> [--yes]
 
 Commands:
-  install    Install cert-manager, then Envoy Gateway and the shared gateway, from
-             deploy/platform, and wait until each is ready. Safe to run again.
+  install    Wait for cert-manager, which Argo CD installs, then install Envoy Gateway and
+             the shared gateway from deploy/platform and wait until each is ready. Safe
+             to run again.
   status     Show both tools' deployments, the gateway, the routes attached to it and pods
              that are not ready
   forward    Forward the gateway to http://localhost:${FORWARD_PORT} until you press Ctrl+C
              (set FORWARD_PORT to use another port)
-  uninstall  Remove the gateway, Envoy Gateway and cert-manager (asks first; --yes skips the
-             question). Refuses while a tool that depends on them is installed.
+  uninstall  Remove the gateway and Envoy Gateway (asks first; --yes skips the question).
+             Refuses while a tool that depends on them is installed. cert-manager stays:
+             Argo CD manages it and would install it again.
 
 Create the cluster first with: scripts/cluster.sh create
 EOF
@@ -67,10 +76,26 @@ wait_for_deployments() {
   kctl wait --for=condition=Available deployment --all -n "$1" --timeout="${READY_TIMEOUT}"
 }
 
-cmd_install() {
-  echo "== 1 of 2: cert-manager =="
-  kctl apply -k "${MANIFESTS}/cert-manager"
+# Waits, and does not fail at once: on a new cluster Argo CD is still downloading
+# cert-manager's images when this script is run.
+wait_for_cert_manager() {
+  local application="application.argoproj.io/${CERT_MANAGER_APPLICATION}"
+  local deadline=$((SECONDS + APPLICATION_APPEAR_SECONDS))
+  until kctl get "${application}" -n "${ARGOCD_NAMESPACE}" >/dev/null 2>&1; do
+    ((SECONDS < deadline)) ||
+      die "Argo CD has no application '${CERT_MANAGER_APPLICATION}'. Check that" \
+        "scripts/cluster.sh create finished and that deploy/apps is pushed to the branch it reads"
+    sleep 5
+  done
+  # Healthy means every object of the application is ready, not only that it was applied.
+  kctl wait --for=jsonpath='{.status.health.status}'=Healthy "${application}" \
+    -n "${ARGOCD_NAMESPACE}" --timeout="${READY_TIMEOUT}"
   wait_for_deployments "${CERT_MANAGER_NAMESPACE}"
+}
+
+cmd_install() {
+  echo "== 1 of 2: cert-manager (installed by Argo CD) =="
+  wait_for_cert_manager
 
   echo
   echo "== 2 of 2: Envoy Gateway and the shared gateway =="
@@ -148,7 +173,7 @@ cmd_uninstall() {
   local assume_yes="${1:-}"
   if [[ "${assume_yes}" != "--yes" ]]; then
     local answer
-    read -r -p "Uninstall the gateway, Envoy Gateway and cert-manager from '${KUBE_CONTEXT}'? [y/N] " answer
+    read -r -p "Uninstall the gateway and Envoy Gateway from '${KUBE_CONTEXT}'? [y/N] " answer
     [[ "${answer}" == "y" || "${answer}" == "Y" ]] || die "cancelled"
   fi
 
@@ -159,14 +184,9 @@ cmd_uninstall() {
     --timeout="${PROXY_REMOVAL_TIMEOUT}" ||
     echo "warning: the gateway's proxy was still there after ${PROXY_REMOVAL_TIMEOUT}" >&2
   delete_manifests "${MANIFESTS}/envoy-gateway/controller"
-  delete_manifests "${MANIFESTS}/cert-manager"
-  # Not in cert-manager's install file, so deleting that file leaves them (cert-manager's
-  # uninstall guide).
-  kctl delete lease -n kube-system cert-manager-cainjector-leader-election cert-manager-controller \
-    --ignore-not-found
 
   echo
-  echo "Uninstalled the gateway, Envoy Gateway and cert-manager."
+  echo "Uninstalled the gateway and Envoy Gateway. cert-manager is managed by Argo CD and stays."
 }
 
 main() {

@@ -11,7 +11,8 @@ resources:
 patches:
   # MySQL (run history, metadata) and SeaweedFS (pipeline files, step outputs) keep their data
   # across a cluster rebuild. Upstream names no class, so they would get kind's default one,
-  # whose data is deleted with the cluster. The class is defined in infra/kind/storage-class.yaml.
+  # whose data is deleted with the cluster. The class is defined in
+  # infra/terraform/bootstrap/main.tf.
   - target:
       kind: PersistentVolumeClaim
     patch: |-

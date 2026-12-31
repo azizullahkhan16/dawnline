@@ -13,11 +13,15 @@ readonly API_TIMEOUT_SECONDS=120
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly REPO_ROOT
-readonly CONFIG_FILE="${REPO_ROOT}/infra/kind/cluster.yaml"
-readonly STORAGE_CLASS_FILE="${REPO_ROOT}/infra/kind/storage-class.yaml"
+# The three Terraform folders, in the order they are applied.
+readonly STORAGE_TERRAFORM_DIR="${REPO_ROOT}/infra/terraform/storage"
+readonly CLUSTER_TERRAFORM_DIR="${REPO_ROOT}/infra/terraform/cluster"
+readonly BOOTSTRAP_TERRAFORM_DIR="${REPO_ROOT}/infra/terraform/bootstrap"
+readonly VOLUME_RESOURCE="docker_volume.data"
+readonly CLUSTER_RESOURCE="kind_cluster.this"
 
-# Both must match the worker's extraMounts entry in infra/kind/cluster.yaml.
 readonly DATA_VOLUME="${CLUSTER_NAME}-data"
+# Must match the workers' extra_mounts in infra/terraform/cluster/main.tf.
 readonly NODE_DATA_DIR="/var/local-path-provisioner"
 
 usage() {
@@ -25,7 +29,9 @@ usage() {
 Usage: scripts/cluster.sh <command> [--yes]
 
 Commands:
-  create   Create the cluster from infra/kind/cluster.yaml, reusing the data volume if it exists
+  create   Create the data volume, the cluster, the "retained" storage class and Argo CD
+           with Terraform (infra/terraform). An existing data volume is reused. Safe to
+           repeat: it only adds what is missing
   delete   Delete the cluster but keep the data volume (asks first; --yes skips the question)
   stop     Stop the node containers to free memory; the cluster's state is kept
   start    Start a stopped cluster again
@@ -43,18 +49,54 @@ die() {
 
 require_tools() {
   local tool
-  for tool in docker kind kubectl; do
+  for tool in docker kubectl terraform; do
     command -v "${tool}" >/dev/null 2>&1 || die "${tool} is not on the PATH"
   done
-}
-
-cluster_exists() {
-  kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"
 }
 
 # Prints node container names, one per line. Arguments are extra `docker ps` flags.
 node_containers() {
   docker ps --filter "label=${CLUSTER_LABEL}" --format '{{.Names}}' "$@"
+}
+
+cluster_exists() {
+  [[ -n "$(node_containers --all)" ]]
+}
+
+# Runs terraform in the folder $1 with the remaining arguments. The names are passed in so
+# that this script and Terraform cannot disagree; a folder ignores a variable it does not have.
+terraform_in() {
+  TF_IN_AUTOMATION=1 TF_VAR_cluster_name="${CLUSTER_NAME}" TF_VAR_kube_context="${KUBE_CONTEXT}" \
+    TF_VAR_volume_name="${DATA_VOLUME}" terraform -chdir="$1" "${@:2}"
+}
+
+# Both Terraform folders write to and read ~/.kube/config unless told otherwise, and the Helm
+# provider does not read KUBECONFIG itself (its docs). So when KUBECONFIG is set it is passed
+# on, and kubectl and Terraform use the same file.
+pass_kubeconfig_to_terraform() {
+  [[ -n "${KUBECONFIG:-}" ]] || return 0
+  [[ -f "${KUBECONFIG}" ]] || die "KUBECONFIG must name one existing file, not a list: ${KUBECONFIG}"
+  export TF_VAR_kubeconfig_path="${KUBECONFIG}"
+}
+
+# True when the Terraform state in folder $1 holds the resource $2.
+in_terraform_state() {
+  terraform_in "$1" state list 2>/dev/null | grep -qx "$2"
+}
+
+# A data volume that exists but is not in Terraform's state was made before Terraform managed
+# it, or its state file was lost. Importing records it as it is, data included.
+import_existing_volume() {
+  docker volume inspect "${DATA_VOLUME}" >/dev/null 2>&1 || return 0
+  in_terraform_state "${STORAGE_TERRAFORM_DIR}" "${VOLUME_RESOURCE}" && return 0
+  terraform_in "${STORAGE_TERRAFORM_DIR}" init -input=false >/dev/null
+  terraform_in "${STORAGE_TERRAFORM_DIR}" import -input=false "${VOLUME_RESOURCE}" "${DATA_VOLUME}"
+}
+
+terraform_apply() {
+  # init prints a page of text on every run; its errors still reach the terminal.
+  terraform_in "$1" init -input=false >/dev/null
+  terraform_in "$1" apply -input=false -auto-approve
 }
 
 # Reads lines from standard input into the array named by $1. Stands in for mapfile, which
@@ -77,14 +119,18 @@ wait_until_ready() {
 
 cmd_create() {
   if cluster_exists; then
-    echo "Cluster '${CLUSTER_NAME}' already exists."
-    return
+    in_terraform_state "${CLUSTER_TERRAFORM_DIR}" "${CLUSTER_RESOURCE}" ||
+      die "cluster '${CLUSTER_NAME}' exists but is not in Terraform's state. Delete it with:" \
+        "scripts/cluster.sh delete (the data volume is kept), then create it again"
+    [[ -n "$(node_containers)" ]] ||
+      die "cluster '${CLUSTER_NAME}' is stopped. Start it with: scripts/cluster.sh start"
   fi
-  # Safe to repeat: when the name is taken, Docker reuses the volume and its data.
-  docker volume create "${DATA_VOLUME}" >/dev/null
-  kind create cluster --name "${CLUSTER_NAME}" --config "${CONFIG_FILE}"
+  pass_kubeconfig_to_terraform
+  import_existing_volume
+  terraform_apply "${STORAGE_TERRAFORM_DIR}"
+  terraform_apply "${CLUSTER_TERRAFORM_DIR}"
   wait_until_ready
-  kubectl --context "${KUBE_CONTEXT}" apply -f "${STORAGE_CLASS_FILE}"
+  terraform_apply "${BOOTSTRAP_TERRAFORM_DIR}"
   cmd_info
 }
 
@@ -96,7 +142,28 @@ cmd_delete() {
     read -r -p "Delete cluster '${CLUSTER_NAME}'? The data volume '${DATA_VOLUME}' is kept. [y/N] " answer
     [[ "${answer}" == "y" || "${answer}" == "Y" ]] || die "cancelled"
   fi
-  kind delete cluster --name "${CLUSTER_NAME}"
+  # The storage class and Argo CD are deleted with the cluster, so Terraform is only told to
+  # forget them. Uninstalling them first would need a running cluster and takes minutes.
+  local -a in_cluster
+  read_lines in_cluster < <(terraform_in "${BOOTSTRAP_TERRAFORM_DIR}" state list 2>/dev/null)
+  if [[ ${#in_cluster[@]} -gt 0 ]]; then
+    terraform_in "${BOOTSTRAP_TERRAFORM_DIR}" state rm "${in_cluster[@]}"
+  fi
+  if in_terraform_state "${CLUSTER_TERRAFORM_DIR}" "${CLUSTER_RESOURCE}"; then
+    # destroy needs the provider, which is missing if .terraform was cleaned since create.
+    terraform_in "${CLUSTER_TERRAFORM_DIR}" init -input=false >/dev/null
+    terraform_in "${CLUSTER_TERRAFORM_DIR}" destroy -input=false -auto-approve
+  else
+    # A cluster Terraform does not know: made by an older version of this script, or its
+    # state file was lost. Removing the node containers is what kind's own delete does.
+    local -a nodes
+    read_lines nodes < <(node_containers --all)
+    docker rm --force --volumes "${nodes[@]}"
+    # Terraform removes the cluster's kubeconfig entry on destroy; here nothing else does.
+    kubectl config delete-context "${KUBE_CONTEXT}" >/dev/null 2>&1 || true
+    kubectl config delete-cluster "${KUBE_CONTEXT}" >/dev/null 2>&1 || true
+    kubectl config delete-user "${KUBE_CONTEXT}" >/dev/null 2>&1 || true
+  fi
   echo "Kept data volume '${DATA_VOLUME}'. To erase it: docker volume rm ${DATA_VOLUME}"
 }
 
@@ -148,6 +215,12 @@ cmd_info() {
   echo "== Pods that are not Running or Completed =="
   kubectl --context "${KUBE_CONTEXT}" get pods --all-namespaces \
     --field-selector=status.phase!=Running,status.phase!=Succeeded
+
+  echo
+  echo "== Argo CD applications =="
+  # Fails while Argo CD is not installed, which is the case between the two Terraform applies.
+  kubectl --context "${KUBE_CONTEXT}" get applications.argoproj.io -n argocd 2>/dev/null ||
+    echo "Argo CD is not installed yet."
 
   echo
   echo "== Memory and CPU per node container =="
