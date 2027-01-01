@@ -1,0 +1,9 @@
+# Envoy Gateway: the Gateway API resource types, the controller and the one shared gateway.
+# Part of the networking layer. Installed by Argo CD (deploy/apps/envoy-gateway.yaml) as one
+# application, in two steps: ./controller first, then ./gateway once the controller is ready.
+# The order comes from the sync-wave annotation set in ./gateway/kustomization.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - controller
+  - gateway

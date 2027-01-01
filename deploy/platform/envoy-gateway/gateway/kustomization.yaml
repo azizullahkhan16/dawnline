@@ -1,8 +1,12 @@
 # Envoy Gateway, step 2 of 2: the one shared entry point into the cluster.
-# Apply ../controller first. Tools attach their own routes to this gateway; nothing here
-# belongs to a single tool.
+# Tools attach their own routes to this gateway; nothing here belongs to a single tool.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+commonAnnotations:
+  # Argo CD applies wave 0, which is everything in ../controller, waits until it is healthy,
+  # and only then applies these objects. Applied together, they can be rejected because
+  # their resource types are not registered yet.
+  argocd.argoproj.io/sync-wave: "1"
 resources:
   - gateway-class.yaml
   - envoy-proxy.yaml

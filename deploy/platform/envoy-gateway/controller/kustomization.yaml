@@ -1,10 +1,8 @@
 # Envoy Gateway, step 1 of 2: the Gateway API resource types (CRDs) and the controller.
-# Step 2 is ../gateway, which needs the CRDs to exist first. Part of the networking layer,
-# installed by scripts/networking.sh.
+# Step 2 is ../gateway, which needs the CRDs to exist and the controller to be running.
 #
-# Apply with --server-side, as Envoy Gateway's install guide does. A normal apply stores a copy
-# of each object in an annotation, Kubernetes caps annotations at 262144 bytes, and three CRDs
-# in this file are larger (the biggest is 681 KB).
+# Applied server-side, as Envoy Gateway's install guide does; the reason and the setting are
+# in deploy/apps/envoy-gateway.yaml.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
