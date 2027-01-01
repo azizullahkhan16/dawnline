@@ -1,6 +1,12 @@
 # What the cluster needs before Argo CD can manage the rest: storage that survives a rebuild,
 # and Argo CD itself.
 
+locals {
+  # Must match repoURL in deploy/apps/kubeflow-pipelines.yaml, which reads Kubeflow's
+  # repository directly. Argo CD applies a repository's settings only on an exact match.
+  kubeflow_pipelines_repo_url = "https://github.com/kubeflow/pipelines.git"
+}
+
 # Claims opt in with storageClassName: retained; everything else keeps kind's default class.
 # Here and not under deploy/, because it only works together with the mount that
 # infra/terraform/cluster gives every worker.
@@ -49,6 +55,15 @@ resource "helm_release" "argocd" {
     # Sends messages to chat or email; nothing is set up to receive them.
     notifications = { enabled = false }
     configs = {
+      repositories = {
+        kubeflow-pipelines = {
+          url = local.kubeflow_pipelines_repo_url
+          # Argo CD downloads a repository's whole history by default. Only one version tag
+          # of Kubeflow's is read, and its download has to finish inside Argo CD's 90-second
+          # limit for a command; the tag alone took 36 seconds from inside this cluster.
+          depth = "1"
+        }
+      }
       cm = {
         # Argo CD stopped judging the health of an Application in 1.8, so the root application
         # treats a child as ready the moment it exists. With this check, copied from Argo CD's
@@ -93,8 +108,10 @@ resource "helm_release" "root_application" {
     projects = {
       platform = {
         namespace   = helm_release.argocd.namespace
-        description = "Tools the platform is made of, installed from this repository into this cluster."
-        sourceRepos = [var.repo_url]
+        description = "Tools the platform is made of, installed into this cluster."
+        # Kubeflow's repository too: Kubeflow Pipelines is read from it directly, for the
+        # reason given in deploy/apps/kubeflow-pipelines.yaml.
+        sourceRepos = [var.repo_url, local.kubeflow_pipelines_repo_url]
         # Any namespace: each tool is installed into its own.
         destinations = [{ server = "https://kubernetes.default.svc", namespace = "*" }]
         # A project allows no cluster-wide objects unless they are listed. The tools bring
@@ -121,7 +138,13 @@ resource "helm_release" "root_application" {
             # own. They are overwritten here, so that both are set in one place and a feature
             # branch or a fork is deployed as a whole, not mixed with master.
             patches = [{
-              target = { group = "argoproj.io", kind = "Application" }
+              target = {
+                group = "argoproj.io"
+                kind  = "Application"
+                # An application that reads another project's repository carries this label
+                # and keeps the repository and version its file names.
+                labelSelector = "source-repository!=upstream"
+              }
               patch = yamlencode([
                 { op = "replace", path = "/spec/source/repoURL", value = var.repo_url },
                 { op = "replace", path = "/spec/source/targetRevision", value = var.repo_revision },

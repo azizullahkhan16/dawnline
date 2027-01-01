@@ -1,0 +1,58 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kubeflow-pipelines
+  # Argo CD only acts on applications in its own namespace.
+  namespace: argocd
+  labels:
+    # The root application moves every application in this folder to the branch or fork
+    # Terraform was given, except those with this label (infra/terraform/bootstrap). This one
+    # reads Kubeflow's repository, which has no such branch.
+    source-repository: upstream
+  finalizers:
+    # Removing this file uninstalls Kubeflow Pipelines; without the finalizer only the
+    # application is removed and the tool keeps running with nothing managing it.
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  # Created by infra/terraform/bootstrap. It allows this repository and Kubeflow's.
+  project: platform
+  # Read straight from Kubeflow's repository, not through a folder under deploy/platform as the
+  # other tools are. Kubeflow publishes no release file, only folders in its repository, and a
+  # Kustomize file of ours that points at them makes Argo CD download that repository twice
+  # for every build: 88 seconds measured in this cluster, against Argo CD's limits of 60 and
+  # 90 seconds. Read this way it is downloaded once and kept. The two folders, and their
+  # order, are the ones in Kubeflow's install guide.
+  sources:
+    # The namespace, resource types (CRDs) and cluster-wide roles.
+    - repoURL: https://github.com/kubeflow/pipelines.git
+      targetRevision: 2.18.3
+      path: manifests/kustomize/cluster-scoped-resources
+    # Everything that runs in the kubeflow namespace.
+    - repoURL: https://github.com/kubeflow/pipelines.git
+      # Keep this version the same as in the source above.
+      targetRevision: 2.18.3
+      # platform-agnostic, not the env/dev that Kubeflow's install guide uses: at this tag
+      # env/dev sets every Kubeflow image to "master" and adds two deployments that only work
+      # on Google Cloud.
+      path: manifests/kustomize/env/platform-agnostic
+      kustomize:
+        patches:
+          # MySQL (run history, metadata) and SeaweedFS (pipeline files, step outputs) keep
+          # their data across a cluster rebuild. Upstream names no class, so they would get
+          # kind's default one, whose data is deleted with the cluster. The class is defined
+          # in infra/terraform/bootstrap/main.tf.
+          - target:
+              kind: PersistentVolumeClaim
+            patch: |-
+              - op: add
+                path: /spec/storageClassName
+                value: retained
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kubeflow
+  syncPolicy:
+    # The default is to only report a difference and wait for a manual sync.
+    automated:
+      prune: true
+      # A change made by hand in the cluster is undone.
+      selfHeal: true

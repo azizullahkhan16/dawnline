@@ -1,41 +1,39 @@
 #!/usr/bin/env bash
-# Install, check, open and remove Kubeflow Pipelines on the local kind cluster.
-# Usage: scripts/kubeflow-pipelines.sh <install|status|ui|uninstall> [--yes]
+# Wait for, check and open Kubeflow Pipelines on the local kind cluster.
+# Argo CD installs it from deploy/apps; nothing is installed from here.
+# Usage: scripts/kubeflow-pipelines.sh <wait|status|ui>
 set -euo pipefail
 
 # The cluster that scripts/cluster.sh creates. Every kubectl call names it, so a different
-# current context cannot send this install to another cluster.
+# current context cannot send a command to another cluster.
 readonly KUBE_CONTEXT="kind-dawnline"
 readonly NAMESPACE="kubeflow"
-# The class the install's volume claims ask for; scripts/cluster.sh create applies it.
-readonly STORAGE_CLASS="retained"
-# Kubeflow's cache deployer registers this webhook itself when it starts, so it is in neither
-# kustomize folder and deleting those folders' objects leaves it behind.
-readonly CACHE_WEBHOOK="cache-webhook-${NAMESPACE}"
+# Both must match metadata in deploy/apps/kubeflow-pipelines.yaml.
+readonly ARGOCD_NAMESPACE="argocd"
+readonly APPLICATION="kubeflow-pipelines"
+# Argo CD reads Git every 2 to 3 minutes, so a new application can take that long to appear.
+readonly APPLICATION_APPEAR_SECONDS=300
 # A new cluster has no images cached, and this install pulls about fifteen.
 readonly READY_TIMEOUT="1200s"
 readonly UI_PORT="${UI_PORT:-8080}"
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-readonly REPO_ROOT
-readonly MANIFESTS="${REPO_ROOT}/deploy/platform/kubeflow-pipelines"
-
 usage() {
-  cat <<EOF
-Usage: scripts/kubeflow-pipelines.sh <command> [--yes]
+  cat <<USAGE
+Usage: scripts/kubeflow-pipelines.sh <command>
 
 Commands:
-  install    Install Kubeflow Pipelines from deploy/platform/kubeflow-pipelines and wait until
-             it is ready. Safe to run again: it re-applies the same files.
-  status     Show deployments, volume claims and pods that are not ready
+  wait       Wait until Argo CD has installed Kubeflow Pipelines and it is ready. On a new
+             cluster this takes 10 to 15 minutes while images download. Changes nothing, so
+             it is safe to run at any time.
+  status     Show Argo CD's application, deployments, volume claims and pods that are not
+             ready
   ui         Forward the web UI to http://localhost:${UI_PORT} until you press Ctrl+C
              (set UI_PORT to use another port)
-  uninstall  Remove Kubeflow Pipelines, its namespace and its resource types (asks first;
-             --yes skips the question). Run history and files stay on the data volume and
-             come back with the next install.
 
-Create the cluster first with: scripts/cluster.sh create
-EOF
+Argo CD installs Kubeflow Pipelines after: scripts/cluster.sh create
+To remove it, remove deploy/apps/kubeflow-pipelines.yaml and push; Argo CD uninstalls it.
+Run history and files stay on the data volume and come back with the next install.
+USAGE
 }
 
 die() {
@@ -48,11 +46,7 @@ kctl() {
 }
 
 require_tools() {
-  local tool
-  # git: kubectl downloads the upstream Kubeflow manifests from GitHub with it.
-  for tool in kubectl git; do
-    command -v "${tool}" >/dev/null 2>&1 || die "${tool} is not on the PATH"
-  done
+  command -v kubectl >/dev/null 2>&1 || die "kubectl is not on the PATH"
 }
 
 require_cluster() {
@@ -60,27 +54,41 @@ require_cluster() {
     die "cannot reach the cluster '${KUBE_CONTEXT}'. Create or start it with scripts/cluster.sh"
 }
 
-cmd_install() {
-  # Without the class the claims stay Pending and the pods never start, with no clear error.
-  kctl get storageclass "${STORAGE_CLASS}" >/dev/null 2>&1 ||
-    die "storage class '${STORAGE_CLASS}' is missing. Create the cluster with scripts/cluster.sh create"
+cmd_wait() {
+  local application="application.argoproj.io/${APPLICATION}"
+  local deadline=$((SECONDS + APPLICATION_APPEAR_SECONDS))
+  until kctl get "${application}" -n "${ARGOCD_NAMESPACE}" >/dev/null 2>&1; do
+    ((SECONDS < deadline)) ||
+      die "Argo CD has no application '${APPLICATION}'. Check that scripts/cluster.sh create" \
+        "finished and that deploy/apps is pushed to the branch Argo CD reads"
+    sleep 5
+  done
 
-  # Upstream's order: the namespace and resource types must exist before the rest is applied.
-  kctl apply -k "${MANIFESTS}/cluster-scoped"
-  kctl wait --for condition=established --timeout=60s crd --all
-  kctl apply -k "${MANIFESTS}/namespaced"
-
-  echo
-  echo "Waiting for Kubeflow Pipelines to start. On a new cluster this takes 10 to 15 minutes"
-  echo "while images download. Watch progress from another terminal with:"
+  echo "Waiting for Kubeflow Pipelines. Watch progress from another terminal with:"
   echo "  scripts/kubeflow-pipelines.sh status"
-  kctl wait --for=condition=Available deployment --all -n "${NAMESPACE}" --timeout="${READY_TIMEOUT}"
+  # Synced means every object was applied; Healthy means every applied object is ready.
+  kctl wait --for=jsonpath='{.status.sync.status}'=Synced "${application}" \
+    -n "${ARGOCD_NAMESPACE}" --timeout="${READY_TIMEOUT}"
+  kctl wait --for=jsonpath='{.status.health.status}'=Healthy "${application}" \
+    -n "${ARGOCD_NAMESPACE}" --timeout="${READY_TIMEOUT}"
 
   echo
   echo "Kubeflow Pipelines is ready. Open the UI with: scripts/kubeflow-pipelines.sh ui"
 }
 
 cmd_status() {
+  echo "== Argo CD application =="
+  kctl get "application.argoproj.io/${APPLICATION}" -n "${ARGOCD_NAMESPACE}" ||
+    echo "Argo CD has not created it yet."
+
+  if ! kctl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
+    echo
+    echo "Kubeflow Pipelines is not installed yet. Wait for Argo CD with:"
+    echo "  scripts/kubeflow-pipelines.sh wait"
+    return
+  fi
+
+  echo
   echo "== Deployments =="
   kctl get deployments -n "${NAMESPACE}"
 
@@ -98,48 +106,13 @@ cmd_ui() {
   kctl port-forward -n "${NAMESPACE}" svc/ml-pipeline-ui "${UI_PORT}:80"
 }
 
-# The claims use a class that keeps data, so deleting them leaves their volume records behind
-# as "Released". Deleting a record does not touch its folder, and the next install makes a
-# new record for the same folder.
-delete_released_volumes() {
-  local -a volumes=()
-  local volume
-  while IFS= read -r volume; do
-    [[ -z "${volume}" ]] || volumes+=("${volume}")
-  done < <(kctl get pv -o jsonpath="{range .items[?(@.spec.claimRef.namespace==\"${NAMESPACE}\")]}{.metadata.name}{\"\\n\"}{end}")
-
-  if [[ ${#volumes[@]} -gt 0 ]]; then
-    kctl delete pv "${volumes[@]}"
-  fi
-}
-
-cmd_uninstall() {
-  local assume_yes="${1:-}"
-  if [[ "${assume_yes}" != "--yes" ]]; then
-    local answer
-    read -r -p "Uninstall Kubeflow Pipelines from '${KUBE_CONTEXT}'? Its stored data is kept. [y/N] " answer
-    [[ "${answer}" == "y" || "${answer}" == "Y" ]] || die "cancelled"
-  fi
-
-  # The reverse of install. --ignore-not-found lets an interrupted uninstall be run again.
-  kctl delete -k "${MANIFESTS}/namespaced" --ignore-not-found
-  kctl delete mutatingwebhookconfiguration "${CACHE_WEBHOOK}" --ignore-not-found
-  delete_released_volumes
-  kctl delete -k "${MANIFESTS}/cluster-scoped" --ignore-not-found
-
-  echo
-  echo "Uninstalled. Run history and files are still on the data volume and come back with:"
-  echo "  scripts/kubeflow-pipelines.sh install"
-}
-
 main() {
   local command="${1:-}"
   case "${command}" in
-    install | status | ui | uninstall)
+    wait | status | ui)
       require_tools
       require_cluster
-      shift
-      "cmd_${command}" "$@"
+      "cmd_${command}"
       ;;
     -h | --help | help | "")
       usage

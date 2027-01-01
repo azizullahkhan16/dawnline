@@ -27,8 +27,8 @@ repository today.
 | The model scored on a held-out year, and an accuracy target | Working |
 | Checks on every pull request: hooks, tests and a scan for secrets | Working |
 | Cluster created by Terraform, with Argo CD 3.6.7 installed | Working |
-| cert-manager, Envoy Gateway and KServe installed from Git and kept in sync by Argo CD | Working |
-| Argo CD managing the other tools, MLflow, shared object storage, image builds | Planned |
+| Every tool above installed from Git and kept in sync by Argo CD | Working |
+| MLflow, shared object storage and image builds, managed by Argo CD | Planned |
 | Monitoring and automated retraining | Planned |
 
 The full plan, with the reason for every tool choice, is in [docs/PLAN.md](docs/PLAN.md).
@@ -103,15 +103,15 @@ A diagram with numbered steps is in `docs/architecture.html`; open it in a brows
 | Docker | Docker Desktop (WSL 2 on Windows) or Docker Engine | Tested with 15 GB of memory given to Docker |
 | [Terraform](https://developer.hashicorp.com/terraform/install) | 1.14 or newer; tested with 1.14.4 | Creates the data volume, the cluster, the storage class and Argo CD. It downloads kind and Helm as providers, so neither needs installing |
 | [kubectl](https://kubernetes.io/docs/tasks/tools/) | 1.35 to 1.37 | The cluster runs Kubernetes 1.36.4 |
-| Git | any recent | kubectl uses it to download the Kubeflow manifests |
+| Git | any recent | To clone this repository |
 | Bash | 3.2 or newer | The Bash that macOS ships is enough. On Windows, use Git Bash |
 | [uv](https://docs.astral.sh/uv/) | Tested with 0.14.0 | Only for the data steps and development. It installs Python 3.12 itself |
 
 The cluster also needs internet access, to download images.
 
-Tested on Windows 11 with Docker Desktop and Git Bash. The Kubeflow script is also checked on
-Bash 3.2, and so was the cluster script before it began calling Terraform. The full setup has
-not been run on macOS or Linux yet; see [Known limits](#known-limits).
+Tested on Windows 11 with Docker Desktop and Git Bash. The scripts are written for Bash 3.2,
+but their current versions have not been run on it. The full setup has not been run on macOS
+or Linux yet; see [Known limits](#known-limits).
 
 ### Steps
 
@@ -133,10 +133,12 @@ cd dawnline
    The cluster is added to `~/.kube/config` as the context `kind-dawnline`, which becomes the
    current context. If you have set `KUBECONFIG`, it must name one existing file, not a list.
 
-2. Install Kubeflow Pipelines. The first install takes 10 to 15 minutes while images download.
+2. Wait for Kubeflow Pipelines. Argo CD has been installing it since step 1; this command
+   installs nothing and returns when it is ready. On a new cluster that takes 10 to 15
+   minutes while images download.
 
    ```bash
-   ./scripts/kubeflow-pipelines.sh install
+   ./scripts/kubeflow-pipelines.sh wait
    ```
 
 3. Wait for the networking layer: cert-manager for certificates, and Envoy Gateway with one
@@ -154,12 +156,12 @@ cd dawnline
    ./scripts/kserve.sh wait
    ```
 
-Step 2 does not depend on steps 3 and 4.
+Steps 2 to 4 only wait, so they can be run in any order or in separate terminals.
 
 ### Check that it works
 
-**Argo CD.** It installs cert-manager, Envoy Gateway and KServe on its own, a few minutes
-after the cluster is created. All four applications should show `Synced` and `Healthy`:
+**Argo CD.** It installs every tool on its own after the cluster is created. All five
+applications should show `Synced` and `Healthy`:
 
 ```bash
 kubectl --context kind-dawnline -n argocd get applications
@@ -191,8 +193,7 @@ The gateway `platform-gateway` should show `True` under `PROGRAMMED`, and the de
 | `./scripts/cluster.sh stop` | Stops the cluster to free memory; nothing is lost |
 | `./scripts/cluster.sh start` | Starts it again |
 | `./scripts/cluster.sh delete` | Deletes the cluster, keeps the data |
-| `./scripts/kubeflow-pipelines.sh status` | Deployments, volume claims and pods that are not ready |
-| `./scripts/kubeflow-pipelines.sh uninstall` | Removes Kubeflow Pipelines, keeps its data |
+| `./scripts/kubeflow-pipelines.sh status` | Argo CD's application, deployments, volume claims and pods that are not ready |
 | `./scripts/networking.sh status` | Argo CD's applications, cert-manager, Envoy Gateway, the gateway and the routes attached to it |
 | `./scripts/networking.sh forward` | Opens the gateway at http://localhost:8081, where served models are reached |
 | `./scripts/kserve.sh status` | Argo CD's application, KServe's controller and every served model |
@@ -223,7 +224,8 @@ share it. If a state file is lost, `./scripts/cluster.sh delete` still removes t
 
 Argo CD installs tools from this repository on GitHub and keeps them as the repository says.
 Terraform creates one application, `root`, which reads `deploy/apps/`. Every file there is one
-more application, and each points at a tool's folder under `deploy/platform/`.
+more application. Each points at a tool's folder under `deploy/platform/`, except Kubeflow
+Pipelines, which is read from Kubeflow's own repository.
 
 | Application | Installs | From |
 |---|---|---|
@@ -231,9 +233,10 @@ more application, and each points at a tool's folder under `deploy/platform/`.
 | `cert-manager` | cert-manager 1.22.0 | `deploy/platform/cert-manager/` |
 | `envoy-gateway` | Envoy Gateway 1.10.1, then the shared gateway once the controller is ready | `deploy/platform/envoy-gateway/` |
 | `kserve` | KServe 0.21.0, then its model servers once the controller is ready | `deploy/platform/kserve/` |
+| `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3 | Two folders of `github.com/kubeflow/pipelines` at the tag `2.18.3`; the storage change is in `deploy/apps/kubeflow-pipelines.yaml` |
 
-All belong to the Argo CD project `platform`, which allows only this repository as the source
-and only this cluster as the target. Kubeflow Pipelines is still installed by its script.
+All belong to the Argo CD project `platform`, which allows only this repository and Kubeflow's
+as sources, and only this cluster as the target.
 
 - A tool that needs another waits for it. Argo CD creates `kserve` only when `cert-manager`
   and `envoy-gateway` are healthy.
@@ -258,8 +261,8 @@ that must last is kept on a Docker volume named `dawnline-data`, which is mounte
 worker node. Volume claims that ask for the `retained` storage class get one fixed folder on that
 volume, so a rebuilt cluster finds the same data again, whichever worker a pod is placed on.
 
-In practice: delete the cluster, create it, install Kubeflow Pipelines again, and earlier pipeline
-runs are still listed.
+In practice: delete the cluster and create it again. Argo CD installs Kubeflow Pipelines again,
+and earlier pipeline runs are still listed.
 
 To erase everything, including the data:
 
