@@ -16,6 +16,10 @@ repos:
         # Kubernetes manifests often hold several documents in one file.
         args: [--allow-multiple-documents]
       - id: check-added-large-files
+        # Kubeflow's install files, stored as built; the resource types of Argo Workflows
+        # alone come to 905 KB, over the 500 KB limit. The reason for storing them is in
+        # deploy/platform/kubeflow-pipelines/kustomization.yaml.
+        exclude: ^deploy/platform/kubeflow-pipelines/upstream/
       - id: check-merge-conflict
       - id: detect-private-key
 

@@ -224,8 +224,7 @@ share it. If a state file is lost, `./scripts/cluster.sh delete` still removes t
 
 Argo CD installs tools from this repository on GitHub and keeps them as the repository says.
 Terraform creates one application, `root`, which reads `deploy/apps/`. Every file there is one
-more application. Each points at a tool's folder under `deploy/platform/`, except Kubeflow
-Pipelines, which is read from Kubeflow's own repository.
+more application, and each points at a tool's folder under `deploy/platform/`.
 
 | Application | Installs | From |
 |---|---|---|
@@ -233,10 +232,14 @@ Pipelines, which is read from Kubeflow's own repository.
 | `cert-manager` | cert-manager 1.22.0 | `deploy/platform/cert-manager/` |
 | `envoy-gateway` | Envoy Gateway 1.10.1, then the shared gateway once the controller is ready | `deploy/platform/envoy-gateway/` |
 | `kserve` | KServe 0.21.0, then its model servers once the controller is ready | `deploy/platform/kserve/` |
-| `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3 | Two folders of `github.com/kubeflow/pipelines` at the tag `2.18.3`; the storage change is in `deploy/apps/kubeflow-pipelines.yaml` |
+| `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3 | `deploy/platform/kubeflow-pipelines/` |
 
-All belong to the Argo CD project `platform`, which allows only this repository and Kubeflow's
-as sources, and only this cluster as the target.
+All belong to the Argo CD project `platform`, which allows only this repository as the source
+and only this cluster as the target.
+
+Kubeflow Pipelines' folder holds a stored copy of Kubeflow's install files, about 1 MB, in
+place of a link to them. The reason and the upgrade commands are at the top of
+`deploy/platform/kubeflow-pipelines/kustomization.yaml`.
 
 - A tool that needs another waits for it. Argo CD creates `kserve` only when `cert-manager`
   and `envoy-gateway` are healthy.
