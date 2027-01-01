@@ -164,8 +164,11 @@ Steps 2 to 4 only wait, so they can be run in any order or in separate terminals
 applications should show `Synced` and `Healthy`:
 
 ```bash
-kubectl --context kind-dawnline -n argocd get applications
+kubectl --context kind-dawnline -n argocd get applications.argoproj.io
 ```
+
+The full name is needed: Kubeflow Pipelines brings a resource type that is also called
+`applications`, and the short name then lists that one, which is empty.
 
 **Pipelines.** Open the UI at http://localhost:8080 and create a run from one of the two tutorial
 pipelines that come preloaded. The command keeps running until you press Ctrl+C.
