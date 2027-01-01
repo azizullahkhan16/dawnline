@@ -1,11 +1,13 @@
 # One Argo CD application per tool. The root application, created by
 # infra/terraform/bootstrap, reads this folder and creates each of them.
-# A kustomization, not a plain folder of files, because the root application patches every
-# application's repository and revision, and Argo CD can only patch a Kustomize source.
+# A kustomization, not a plain folder of files, because the root application patches the
+# repository and revision of every application that reads this repository, and Argo CD can
+# only patch a Kustomize source.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - cert-manager.yaml
   - envoy-gateway.yaml
+  - external-secrets.yaml
   - kserve.yaml
   - kubeflow-pipelines.yaml

@@ -1,6 +1,14 @@
 # What the cluster needs before Argo CD can manage the rest: storage that survives a rebuild,
 # and Argo CD itself.
 
+locals {
+  # The Helm chart repositories that applications in deploy/apps install from. The project
+  # below refuses a chart from anywhere else, so a new chart's repository is added here.
+  chart_repositories = [
+    "https://charts.external-secrets.io",
+  ]
+}
+
 # Claims opt in with storageClassName: retained; everything else keeps kind's default class.
 # Here and not under deploy/, because it only works together with the mount that
 # infra/terraform/cluster gives every worker.
@@ -93,8 +101,8 @@ resource "helm_release" "root_application" {
     projects = {
       platform = {
         namespace   = helm_release.argocd.namespace
-        description = "Tools the platform is made of, installed from this repository into this cluster."
-        sourceRepos = [var.repo_url]
+        description = "Tools the platform is made of, installed into this cluster."
+        sourceRepos = concat([var.repo_url], local.chart_repositories)
         # Any namespace: each tool is installed into its own.
         destinations = [{ server = "https://kubernetes.default.svc", namespace = "*" }]
         # A project allows no cluster-wide objects unless they are listed. The tools bring
@@ -117,16 +125,36 @@ resource "helm_release" "root_application" {
           path           = "deploy/apps"
 
           kustomize = {
-            # Every application file in deploy/apps names a repository and a revision of its
-            # own. They are overwritten here, so that both are set in one place and a feature
+            # Every application file in deploy/apps names this repository and a revision of
+            # it. They are overwritten here, so that both are set in one place and a feature
             # branch or a fork is deployed as a whole, not mixed with master.
-            patches = [{
-              target = { group = "argoproj.io", kind = "Application" }
-              patch = yamlencode([
-                { op = "replace", path = "/spec/source/repoURL", value = var.repo_url },
-                { op = "replace", path = "/spec/source/targetRevision", value = var.repo_revision },
-              ])
-            }]
+            # An application that installs a Helm chart says with the label
+            # this-repo-source where this repository appears in it: "none", or
+            # "first-of-several" when the chart's values or extra files come from here.
+            patches = [
+              {
+                target = {
+                  group         = "argoproj.io"
+                  kind          = "Application"
+                  labelSelector = "this-repo-source notin (none,first-of-several)"
+                }
+                patch = yamlencode([
+                  { op = "replace", path = "/spec/source/repoURL", value = var.repo_url },
+                  { op = "replace", path = "/spec/source/targetRevision", value = var.repo_revision },
+                ])
+              },
+              {
+                target = {
+                  group         = "argoproj.io"
+                  kind          = "Application"
+                  labelSelector = "this-repo-source=first-of-several"
+                }
+                patch = yamlencode([
+                  { op = "replace", path = "/spec/sources/0/repoURL", value = var.repo_url },
+                  { op = "replace", path = "/spec/sources/0/targetRevision", value = var.repo_revision },
+                ])
+              },
+            ]
           }
         }
 
