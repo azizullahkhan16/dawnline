@@ -27,7 +27,7 @@ repository today.
 | The model scored on a held-out year, and an accuracy target | Working |
 | Checks on every pull request: hooks, tests and a scan for secrets | Working |
 | Cluster created by Terraform, with Argo CD 3.6.7 installed | Working |
-| cert-manager installed from Git and kept in sync by Argo CD | Working |
+| cert-manager and Envoy Gateway installed from Git and kept in sync by Argo CD | Working |
 | Argo CD managing the other tools, MLflow, shared object storage, image builds | Planned |
 | Monitoring and automated retraining | Planned |
 
@@ -139,12 +139,12 @@ cd dawnline
    ./scripts/kubeflow-pipelines.sh install
    ```
 
-3. Install the networking layer: Envoy Gateway with one shared gateway as the entry point into
-   the cluster. The script first waits for cert-manager, which issues certificates and which
-   Argo CD has been installing since step 1.
+3. Wait for the networking layer: cert-manager for certificates, and Envoy Gateway with one
+   shared gateway as the entry point into the cluster. Argo CD has been installing both since
+   step 1; this command installs nothing and returns when they are ready.
 
    ```bash
-   ./scripts/networking.sh install
+   ./scripts/networking.sh wait
    ```
 
 4. Install KServe, which serves models. It needs the networking layer, and stops without
@@ -158,8 +158,8 @@ Steps 2 and 3 do not depend on each other. Step 4 depends on step 3.
 
 ### Check that it works
 
-**Argo CD.** It installs cert-manager on its own, a minute or two after the cluster is created.
-Both applications should show `Synced` and `Healthy`:
+**Argo CD.** It installs cert-manager and Envoy Gateway on its own, a few minutes after the
+cluster is created. All three applications should show `Synced` and `Healthy`:
 
 ```bash
 kubectl --context kind-dawnline -n argocd get applications
@@ -193,9 +193,8 @@ The gateway `platform-gateway` should show `True` under `PROGRAMMED`, and the de
 | `./scripts/cluster.sh delete` | Deletes the cluster, keeps the data |
 | `./scripts/kubeflow-pipelines.sh status` | Deployments, volume claims and pods that are not ready |
 | `./scripts/kubeflow-pipelines.sh uninstall` | Removes Kubeflow Pipelines, keeps its data |
-| `./scripts/networking.sh status` | cert-manager, Envoy Gateway, the gateway and the routes attached to it |
+| `./scripts/networking.sh status` | Argo CD's applications, cert-manager, Envoy Gateway, the gateway and the routes attached to it |
 | `./scripts/networking.sh forward` | Opens the gateway at http://localhost:8081, where served models are reached |
-| `./scripts/networking.sh uninstall` | Removes the gateway and Envoy Gateway, not cert-manager; refuses while KServe is installed |
 | `./scripts/kserve.sh status` | KServe's controller and every served model |
 | `./scripts/kserve.sh uninstall` | Removes KServe and every served model, keeps the networking layer |
 
@@ -231,10 +230,11 @@ more application, and each points at a tool's folder under `deploy/platform/`.
 |---|---|---|
 | `root` | The applications below | `deploy/apps/` |
 | `cert-manager` | cert-manager 1.22.0 | `deploy/platform/cert-manager/` |
+| `envoy-gateway` | Envoy Gateway 1.10.1, then the shared gateway once the controller is ready | `deploy/platform/envoy-gateway/` |
 
-Both belong to the Argo CD project `platform`, which allows only this repository as the source
-and only this cluster as the target. The other tools are still installed by their scripts and
-move to Argo CD one at a time.
+All belong to the Argo CD project `platform`, which allows only this repository as the source
+and only this cluster as the target. Kubeflow Pipelines and KServe are still installed by their
+scripts and move to Argo CD one at a time.
 
 - Argo CD reads GitHub, not your local folder. A change takes effect after it is pushed, and
   within two to three minutes, which is how often Argo CD looks.

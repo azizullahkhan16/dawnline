@@ -1,0 +1,37 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: envoy-gateway
+  # Argo CD only acts on applications in its own namespace.
+  namespace: argocd
+  finalizers:
+    # Removing this file uninstalls Envoy Gateway and the shared gateway; without the finalizer
+    # only the application is removed and they keep running with nothing managing them.
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  # Created by infra/terraform/bootstrap. It allows only this repository and this cluster.
+  project: platform
+  source:
+    # Both are replaced by the root application with the values Terraform was given
+    # (infra/terraform/bootstrap), so a branch or a fork is deployed as a whole.
+    repoURL: https://github.com/azizullahkhan16/dawnline.git
+    targetRevision: master
+    path: deploy/platform/envoy-gateway
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: envoy-gateway-system
+  syncPolicy:
+    # The default is to only report a difference and wait for a manual sync.
+    automated:
+      prune: true
+      # A change made by hand in the cluster is undone.
+      selfHeal: true
+    # Both options are the ones in Envoy Gateway's "Install with Argo CD" guide.
+    syncOptions:
+      # A normal apply stores a copy of each object in an annotation, Kubernetes caps
+      # annotations at 262144 bytes, and three CRDs here are larger (the biggest is 681 KB).
+      - ServerSideApply=true
+      # The install file marks seven objects as Helm pre-install hooks, among them the job
+      # that makes the controller's certificates. Argo CD runs hooks before everything else,
+      # which includes the file's own Namespace object, so the namespace must exist first.
+      - CreateNamespace=true

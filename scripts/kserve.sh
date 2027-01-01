@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install, check and remove KServe on the local kind cluster.
-# KServe depends on the networking layer, which scripts/networking.sh installs first.
+# KServe depends on the networking layer, which Argo CD installs; scripts/networking.sh wait
+# returns when it is ready.
 # Usage: scripts/kserve.sh <install|status|uninstall> [--yes]
 set -euo pipefail
 
@@ -37,7 +38,7 @@ Commands:
   uninstall  Remove KServe and every served model with it (asks first; --yes skips the
              question). The networking layer is left in place.
 
-Install the networking layer first with: scripts/networking.sh install
+Wait for the networking layer first with: scripts/networking.sh wait
 Served models are reached through its gateway: scripts/networking.sh forward
 EOF
 }
@@ -62,9 +63,9 @@ require_cluster() {
 
 # KServe must not start without the layer below it: without cert-manager its controller never
 # gets a webhook certificate and hangs, and without the gateway its models have no way in.
-# Ready is checked, not only present, so a half-finished networking install also stops here.
+# Ready is checked, not only present, so a layer Argo CD is still installing also stops here.
 require_networking() {
-  local hint="Install it with scripts/networking.sh install, or see scripts/networking.sh status"
+  local hint="Wait for it with scripts/networking.sh wait, or see scripts/networking.sh status"
 
   kctl wait --for=condition=Available deployment --all -n "${CERT_MANAGER_NAMESPACE}" \
     --timeout="${CHECK_TIMEOUT}" >/dev/null 2>&1 ||
@@ -147,8 +148,7 @@ cmd_uninstall() {
   delete_manifests "${MANIFESTS}/controller"
 
   echo
-  echo "Uninstalled KServe. The networking layer is still installed; remove it with:"
-  echo "  scripts/networking.sh uninstall"
+  echo "Uninstalled KServe. The networking layer is still installed; Argo CD manages it."
 }
 
 main() {
