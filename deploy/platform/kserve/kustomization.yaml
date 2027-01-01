@@ -1,0 +1,9 @@
+# KServe: its resource types, controller and settings, and the built-in model servers.
+# Installed by Argo CD (deploy/apps/kserve.yaml) as one application, in two steps: ./controller
+# first, then ./runtimes once the controller is ready. The order comes from the sync-wave
+# annotation set in ./runtimes/kustomization.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - controller
+  - runtimes

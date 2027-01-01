@@ -7,3 +7,5 @@ kind: Kustomization
 resources:
   - cert-manager.yaml
   - envoy-gateway.yaml
+  - kserve.yaml
+  - kubeflow-pipelines.yaml

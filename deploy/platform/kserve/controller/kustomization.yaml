@@ -1,11 +1,7 @@
 # KServe, step 1 of 2: its resource types (CRDs), controller and settings. Step 2 is ../runtimes.
-# Needs the networking layer first (scripts/networking.sh): cert-manager for its webhook
-# certificate and the shared gateway for model traffic. Installed by scripts/kserve.sh, which
-# refuses to start without them.
-#
-# Apply with --server-side, which KServe's install guide requires. A normal apply stores a copy
-# of each object in an annotation, Kubernetes caps annotations at 262144 bytes, and the
-# InferenceService CRD alone is 639 KB.
+# Needs the networking layer first: cert-manager for its webhook certificate and the shared
+# gateway for model traffic. deploy/apps/kserve.yaml holds it back until both are ready, and
+# has the server-side apply setting that KServe's install guide requires.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

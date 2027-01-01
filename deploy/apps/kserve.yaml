@@ -1,0 +1,45 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kserve
+  # Argo CD only acts on applications in its own namespace.
+  namespace: argocd
+  annotations:
+    # After cert-manager and envoy-gateway, which have no wave and so are in wave 0. The root
+    # application creates this application only once both are healthy: without cert-manager
+    # KServe's controller never gets a webhook certificate and hangs, and without the gateway
+    # its models have no way in. Depends on the Application health check that
+    # infra/terraform/bootstrap restores.
+    argocd.argoproj.io/sync-wave: "1"
+  finalizers:
+    # Removing this file uninstalls KServe; without the finalizer only the application is
+    # removed and KServe keeps running with nothing managing it.
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  # Created by infra/terraform/bootstrap. It allows only this repository and this cluster.
+  project: platform
+  source:
+    # Both are replaced by the root application with the values Terraform was given
+    # (infra/terraform/bootstrap), so a branch or a fork is deployed as a whole.
+    repoURL: https://github.com/azizullahkhan16/dawnline.git
+    targetRevision: master
+    path: deploy/platform/kserve
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kserve
+  syncPolicy:
+    # The default is to only report a difference and wait for a manual sync.
+    automated:
+      prune: true
+      # A change made by hand in the cluster is undone.
+      selfHeal: true
+    # KServe's webhook checks every model server in ./runtimes, and it can refuse connections
+    # for a few seconds after the controller reports ready. Without this, Argo CD does not try
+    # a failed sync of the same commit again (Argo CD's automated sync documentation).
+    retry:
+      limit: 5
+    syncOptions:
+      # KServe's install guide requires it. A normal apply stores a copy of each object in an
+      # annotation, Kubernetes caps annotations at 262144 bytes, and the InferenceService CRD
+      # alone is 639 KB.
+      - ServerSideApply=true

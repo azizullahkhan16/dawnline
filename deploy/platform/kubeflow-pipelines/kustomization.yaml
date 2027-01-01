@@ -1,0 +1,33 @@
+# Kubeflow Pipelines. Installed by Argo CD (deploy/apps/kubeflow-pipelines.yaml).
+#
+# ./upstream holds Kubeflow's own install files, built once and stored here. Kubeflow publishes
+# no release file, only Kustomize folders, and those folders point at the Argo Workflows
+# repository, which Kustomize then downloads with a fixed limit of 27 seconds. From inside this
+# cluster that download was sometimes slower, and Argo CD's builds failed on it. Kubeflow's own
+# manifests repository keeps a copy of these files for its installs too.
+#
+# Never edit the files in ./upstream: changes belong in the patches below. To upgrade, change
+# the version in both commands, run them from this folder, and commit the result:
+#
+#   kubectl kustomize "github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=2.18.3" > upstream/cluster-scoped-resources.yaml
+#   kubectl kustomize "github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=2.18.3" > upstream/platform-agnostic.yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # The namespace, resource types (CRDs) and cluster-wide roles.
+  - upstream/cluster-scoped-resources.yaml
+  # Everything that runs in the kubeflow namespace. platform-agnostic, not the env/dev that
+  # Kubeflow's install guide uses: at this tag env/dev sets every Kubeflow image to "master"
+  # and adds two deployments that only work on Google Cloud.
+  - upstream/platform-agnostic.yaml
+patches:
+  # MySQL (run history, metadata) and SeaweedFS (pipeline files, step outputs) keep their data
+  # across a cluster rebuild. Upstream names no class, so they would get kind's default one,
+  # whose data is deleted with the cluster. The class is defined in
+  # infra/terraform/bootstrap/main.tf.
+  - target:
+      kind: PersistentVolumeClaim
+    patch: |-
+      - op: add
+        path: /spec/storageClassName
+        value: retained

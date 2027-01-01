@@ -2,7 +2,7 @@
 # Wait for, check and reach the cluster's networking layer: cert-manager (certificates) and
 # Envoy Gateway with one shared gateway (the entry point into the cluster).
 # Argo CD installs the layer from deploy/apps; nothing is installed from here.
-# Tools that need the layer, such as KServe, are installed after it by their own scripts.
+# Argo CD holds back the tools that need the layer, such as KServe, until it is healthy.
 # Usage: scripts/networking.sh <wait|status|forward>
 set -euo pipefail
 
@@ -84,13 +84,12 @@ cmd_wait() {
     echo "== Argo CD application: ${application} =="
     wait_for_application "${application}"
   done
-  # scripts/kserve.sh install checks this same condition before it starts.
   kctl wait --for=condition=Programmed "gateway/${GATEWAY_NAME}" -n "${GATEWAY_NAMESPACE}" \
     --timeout="${READY_TIMEOUT}"
 
   echo
-  echo "Networking is ready. Tools that need it can be installed now, for example:"
-  echo "  scripts/kserve.sh install"
+  echo "Networking is ready. Argo CD installs KServe next; wait for it with:"
+  echo "  scripts/kserve.sh wait"
 }
 
 cmd_status() {

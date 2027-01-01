@@ -48,6 +48,28 @@ resource "helm_release" "argocd" {
     dex = { enabled = false }
     # Sends messages to chat or email; nothing is set up to receive them.
     notifications = { enabled = false }
+    configs = {
+      cm = {
+        # Argo CD stopped judging the health of an Application in 1.8, so the root application
+        # treats a child as ready the moment it exists. With this check, copied from Argo CD's
+        # health documentation, a child is ready when what it installs is ready, and the
+        # sync-wave order in deploy/apps can hold a tool back until the tools it needs are ready.
+        "resource.customizations.health.argoproj.io_Application" = <<-EOT
+          hs = {}
+          hs.status = "Progressing"
+          hs.message = ""
+          if obj.status ~= nil then
+            if obj.status.health ~= nil then
+              hs.status = obj.status.health.status
+              if obj.status.health.message ~= nil then
+                hs.message = obj.status.health.message
+              end
+            end
+          end
+          return hs
+        EOT
+      }
+    }
   })]
 }
 
