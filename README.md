@@ -28,7 +28,8 @@ repository today.
 | Checks on every pull request: hooks, tests and a scan for secrets | Working |
 | Cluster created by Terraform, with Argo CD 3.6.7 installed | Working |
 | Every tool above installed from Git and kept in sync by Argo CD | Working |
-| MLflow, shared object storage and image builds, managed by Argo CD | Planned |
+| Shared object storage (SeaweedFS), with keys created in the cluster and none in Git | Working |
+| MLflow and image builds, managed by Argo CD; Kubeflow Pipelines moved to the shared storage | Planned |
 | Monitoring and automated retraining | Planned |
 
 The full plan, with the reason for every tool choice, is in [docs/PLAN.md](docs/PLAN.md).
@@ -156,11 +157,19 @@ cd dawnline
    ./scripts/kserve.sh wait
    ```
 
-Steps 2 to 4 only wait, so they can be run in any order or in separate terminals.
+5. Wait for the shared object storage: SeaweedFS, and External Secrets, which creates its
+   keys. Argo CD installs SeaweedFS once the tools of steps 2 and 3 are healthy; this command
+   installs nothing and returns when both are ready.
+
+   ```bash
+   ./scripts/storage.sh wait
+   ```
+
+Steps 2 to 5 only wait, so they can be run in any order or in separate terminals.
 
 ### Check that it works
 
-**Argo CD.** It installs every tool on its own after the cluster is created. All five
+**Argo CD.** It installs every tool on its own after the cluster is created. All seven
 applications should show `Synced` and `Healthy`:
 
 ```bash
@@ -188,6 +197,17 @@ Until then, check that the gateway and KServe are ready:
 The gateway `platform-gateway` should show `True` under `PROGRAMMED`, and the deployment
 `kserve-controller-manager` should show `1/1`.
 
+**Object storage.** Nothing uses it yet; Kubeflow Pipelines still has its own store. Check
+that it is ready:
+
+```bash
+./scripts/storage.sh status
+```
+
+The key `seaweedfs-s3-credentials` should show `SecretSynced`, and three buckets should be
+listed: `data`, `kfp-artifacts` and `mlflow`. To look inside them, open the file browser
+at http://localhost:8888 with `./scripts/storage.sh ui`.
+
 ## Everyday commands
 
 | Command | What it does |
@@ -200,6 +220,8 @@ The gateway `platform-gateway` should show `True` under `PROGRAMMED`, and the de
 | `./scripts/networking.sh status` | Argo CD's applications, cert-manager, Envoy Gateway, the gateway and the routes attached to it |
 | `./scripts/networking.sh forward` | Opens the gateway at http://localhost:8081, where served models are reached |
 | `./scripts/kserve.sh status` | Argo CD's application, KServe's controller and every served model |
+| `./scripts/storage.sh status` | Argo CD's applications, the SeaweedFS pod, its volume claim, its keys and its buckets |
+| `./scripts/storage.sh ui` | Opens SeaweedFS's file browser at http://localhost:8888 |
 
 Every script prints its full help when run with `help`.
 
@@ -227,25 +249,30 @@ share it. If a state file is lost, `./scripts/cluster.sh delete` still removes t
 
 Argo CD installs tools from this repository on GitHub and keeps them as the repository says.
 Terraform creates one application, `root`, which reads `deploy/apps/`. Every file there is one
-more application, and each points at a tool's folder under `deploy/platform/`.
+more application. Each points at a tool's folder under `deploy/platform/`, or at the tool's
+Helm chart.
 
 | Application | Installs | From |
 |---|---|---|
 | `root` | The applications below | `deploy/apps/` |
 | `cert-manager` | cert-manager 1.22.0 | `deploy/platform/cert-manager/` |
 | `envoy-gateway` | Envoy Gateway 1.10.1, then the shared gateway once the controller is ready | `deploy/platform/envoy-gateway/` |
+| `external-secrets` | External Secrets Operator 3.0.0, which creates the passwords and keys the tools need, so that none is stored in Git | Its Helm chart, from `charts.external-secrets.io` |
 | `kserve` | KServe 0.21.0, then its model servers once the controller is ready | `deploy/platform/kserve/` |
 | `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3 | `deploy/platform/kubeflow-pipelines/` |
+| `seaweedfs` | SeaweedFS 4.60, the shared object storage: its keys first, then one pod, then the buckets `data`, `kfp-artifacts` and `mlflow` | Its Helm chart, from `seaweedfs.github.io`, with the settings and keys in `deploy/platform/seaweedfs/` |
 
-All belong to the Argo CD project `platform`, which allows only this repository as the source
-and only this cluster as the target.
+All belong to the Argo CD project `platform`, which allows only this cluster as the target.
+As sources it allows this repository and the Helm chart repositories listed at the top of
+`infra/terraform/bootstrap/main.tf`; a chart from a new repository is added there first.
 
 Kubeflow Pipelines' folder holds a stored copy of Kubeflow's install files, about 1 MB, in
 place of a link to them. The reason and the upgrade commands are at the top of
 `deploy/platform/kubeflow-pipelines/kustomization.yaml`.
 
-- A tool that needs another waits for it. Argo CD creates `kserve` only when `cert-manager`
-  and `envoy-gateway` are healthy.
+- A tool that needs another waits for it. Argo CD creates `kserve` and `seaweedfs` only when
+  the other four tools are healthy: `kserve` needs `cert-manager` and `envoy-gateway`, and
+  `seaweedfs` needs `external-secrets`.
 - Argo CD reads GitHub, not your local folder. A change takes effect after it is pushed, and
   within two to three minutes, which is how often Argo CD looks.
 - A change made by hand in the cluster is undone, and removing a file from `deploy/apps/`
@@ -268,7 +295,8 @@ worker node. Volume claims that ask for the `retained` storage class get one fix
 volume, so a rebuilt cluster finds the same data again, whichever worker a pod is placed on.
 
 In practice: delete the cluster and create it again. Argo CD installs Kubeflow Pipelines again,
-and earlier pipeline runs are still listed.
+and earlier pipeline runs are still listed. The files in SeaweedFS are kept the same way. Its
+keys are not: a rebuilt cluster creates new ones, and every tool reads them from the cluster.
 
 To erase everything, including the data:
 

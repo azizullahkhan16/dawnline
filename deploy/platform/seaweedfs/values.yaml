@@ -1,0 +1,45 @@
+# Settings for the SeaweedFS Helm chart. deploy/apps/seaweedfs.yaml names the chart and its
+# version and reads this file.
+
+global:
+  seaweedfs:
+    # The role lets the chart's service account create and delete pods in every namespace,
+    # for a migration of its clustered mode. The all-in-one pod does not use that account.
+    createClusterRole: false
+
+# The chart's default is a cluster: separate master, volume and filer pods. One pod that runs
+# all of them (allInOne below) is enough for one laptop.
+master:
+  enabled: false
+volume:
+  enabled: false
+filer:
+  enabled: false
+
+allInOne:
+  enabled: true
+  s3:
+    enabled: true
+    # Without it every request is accepted, with any keys or none.
+    enableAuth: true
+    # One bucket per user of the store, so that no tool can see another's files by accident.
+    # The chart creates them with a job after each sync and skips the ones that exist.
+    createBuckets:
+      - name: kfp-artifacts
+      - name: mlflow
+      - name: data
+  data:
+    # The default, emptyDir, loses every file when the pod restarts.
+    type: persistentVolumeClaim
+    # Kept on the laptop when the cluster is deleted (infra/terraform/bootstrap).
+    storageClass: retained
+
+s3:
+  credentials:
+    # Both of the chart's users take their keys from the Secret that ./credentials.yaml has
+    # External Secrets create. For a user without one the chart makes up random keys each time
+    # it is rendered, and Argo CD renders it on every sync.
+    admin:
+      existingSecret: seaweedfs-s3-credentials
+    read:
+      existingSecret: seaweedfs-s3-credentials
