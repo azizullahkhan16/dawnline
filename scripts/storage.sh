@@ -18,10 +18,10 @@ readonly SEAWEEDFS="seaweedfs-all-in-one"
 # The chart's default port for the filer, which has the file browser.
 readonly FILER_PORT=8888
 readonly UI_PORT="${UI_PORT:-8888}"
-# Argo CD creates the seaweedfs application only once every application without a wait of its
-# own is healthy. Kubeflow Pipelines is the slowest of them: scripts/kubeflow-pipelines.sh
-# allows it 1200 seconds on a new cluster.
-readonly APPLICATION_APPEAR_SECONDS=1500
+# Argo CD creates the seaweedfs application only once cert-manager, Envoy Gateway and
+# External Secrets are healthy, which on a new cluster means after their images are
+# downloaded.
+readonly APPLICATION_APPEAR_SECONDS=900
 # A new cluster has no images cached.
 readonly READY_TIMEOUT="600s"
 
@@ -32,8 +32,8 @@ Usage: scripts/storage.sh <command>
 Commands:
   wait       Wait until Argo CD has installed External Secrets and SeaweedFS and both are
              ready. Changes nothing, so it is safe to run at any time.
-  status     Show Argo CD's applications, the SeaweedFS pod, its volume claim, its keys and
-             its buckets
+  status     Show Argo CD's applications, the SeaweedFS pod, its volume claim, the keys of
+             its users and its buckets
   ui         Forward SeaweedFS's file browser to http://localhost:${UI_PORT} until you press
              Ctrl+C (set UI_PORT to use another port)
 
@@ -111,8 +111,8 @@ cmd_status() {
   kctl get persistentvolumeclaims -n "${STORAGE_NAMESPACE}"
 
   echo
-  echo "== Keys made by External Secrets in ${STORAGE_NAMESPACE} =="
-  kctl get externalsecrets.external-secrets.io -n "${STORAGE_NAMESPACE}"
+  echo "== Keys made by External Secrets, and their copies in other namespaces =="
+  kctl get externalsecrets.external-secrets.io --all-namespaces
 
   echo
   echo "== Buckets =="

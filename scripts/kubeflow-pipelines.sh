@@ -11,8 +11,9 @@ readonly NAMESPACE="kubeflow"
 # Both must match metadata in deploy/apps/kubeflow-pipelines.yaml.
 readonly ARGOCD_NAMESPACE="argocd"
 readonly APPLICATION="kubeflow-pipelines"
-# Argo CD reads Git every 2 to 3 minutes, so a new application can take that long to appear.
-readonly APPLICATION_APPEAR_SECONDS=300
+# Argo CD creates the application last, once the shared storage and every tool before it
+# are healthy, which on a new cluster means after their images are downloaded.
+readonly APPLICATION_APPEAR_SECONDS=1800
 # A new cluster has no images cached, and this install pulls about fifteen.
 readonly READY_TIMEOUT="1200s"
 readonly UI_PORT="${UI_PORT:-8080}"
@@ -22,9 +23,10 @@ usage() {
 Usage: scripts/kubeflow-pipelines.sh <command>
 
 Commands:
-  wait       Wait until Argo CD has installed Kubeflow Pipelines and it is ready. On a new
-             cluster this takes 10 to 15 minutes while images download. Changes nothing, so
-             it is safe to run at any time.
+  wait       Wait until Argo CD has installed Kubeflow Pipelines and it is ready. Argo CD
+             installs it last, after the shared storage, and on a new cluster its own
+             images take 10 to 15 minutes to download. Changes nothing, so it is safe to
+             run at any time.
   status     Show Argo CD's application, deployments, volume claims and pods that are not
              ready
   ui         Forward the web UI to http://localhost:${UI_PORT} until you press Ctrl+C
@@ -32,7 +34,8 @@ Commands:
 
 Argo CD installs Kubeflow Pipelines after: scripts/cluster.sh create
 To remove it, remove deploy/apps/kubeflow-pipelines.yaml and push; Argo CD uninstalls it.
-Run history and files stay on the data volume and come back with the next install.
+Run history stays on the data volume and comes back with the next install. The files of
+the runs are in the shared storage: scripts/storage.sh
 USAGE
 }
 
@@ -59,8 +62,8 @@ cmd_wait() {
   local deadline=$((SECONDS + APPLICATION_APPEAR_SECONDS))
   until kctl get "${application}" -n "${ARGOCD_NAMESPACE}" >/dev/null 2>&1; do
     ((SECONDS < deadline)) ||
-      die "Argo CD has no application '${APPLICATION}'. Check that scripts/cluster.sh create" \
-        "finished and that deploy/apps is pushed to the branch Argo CD reads"
+      die "Argo CD has no application '${APPLICATION}'. It is created once the shared" \
+        "storage is healthy; see scripts/storage.sh status"
     sleep 5
   done
 
@@ -79,7 +82,7 @@ cmd_wait() {
 cmd_status() {
   echo "== Argo CD application =="
   kctl get "application.argoproj.io/${APPLICATION}" -n "${ARGOCD_NAMESPACE}" ||
-    echo "Argo CD has not created it yet."
+    echo "Argo CD has not created it yet; it waits for the shared storage."
 
   if ! kctl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
     echo

@@ -1,0 +1,28 @@
+# Pipeline steps read where to keep their inputs and outputs from this ConfigMap. Upstream
+# leaves it empty, which means the bundled store at a built-in address.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kfp-launcher
+  namespace: kubeflow
+data:
+  # s3://, not upstream's minio://: the scheme chooses the entry under providers, and s3 is
+  # the entry Kubeflow's object-store guide gives for any store that is not the bundled one.
+  defaultPipelineRoot: s3://kfp-artifacts/v2/artifacts
+  providers: |-
+    s3:
+      default:
+        endpoint: seaweedfs-all-in-one.storage:8333
+        # The store is reached inside the cluster over plain HTTP.
+        disableSSL: true
+        # SeaweedFS accepts any region; a request cannot be signed without one.
+        region: us-east-1
+        # The bucket is part of the path. The default puts it in the host name, which the
+        # cluster's DNS cannot resolve.
+        forcePathStyle: true
+        credentials:
+          fromEnv: false
+          secretRef:
+            secretName: mlpipeline-minio-artifact
+            accessKeyKey: accesskey
+            secretKeyKey: secretkey

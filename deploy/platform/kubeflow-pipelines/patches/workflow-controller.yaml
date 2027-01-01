@@ -1,0 +1,22 @@
+# Argo Workflows saves each step's log to the object store. The whole value is replaced,
+# because it is one block of text: only endpoint and bucket differ from upstream, and an
+# upgrade of ./upstream has to be compared with it again.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: workflow-controller-configmap
+  namespace: kubeflow
+data:
+  artifactRepository: |
+    archiveLogs: true
+    s3:
+      endpoint: "seaweedfs-all-in-one.storage:8333"
+      bucket: "kfp-artifacts"
+      keyFormat: "private-artifacts/{{workflow.namespace}}/{{workflow.name}}/{{workflow.creationTimestamp.Y}}/{{workflow.creationTimestamp.m}}/{{workflow.creationTimestamp.d}}/{{pod.name}}"
+      insecure: true
+      accessKeySecret:
+        name: mlpipeline-minio-artifact
+        key: accesskey
+      secretKeySecret:
+        name: mlpipeline-minio-artifact
+        key: secretkey

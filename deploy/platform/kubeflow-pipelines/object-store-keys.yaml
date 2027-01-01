@@ -1,0 +1,23 @@
+# Kubeflow's keys for the shared SeaweedFS, copied by External Secrets from the namespace
+# storage, where deploy/platform/seaweedfs/credentials.yaml has them generated. The name is
+# the one Kubeflow's API server, UI, pipeline steps and Argo Workflows all look for.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: mlpipeline-minio-artifact
+  namespace: kubeflow
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: storage-secrets
+  target:
+    name: mlpipeline-minio-artifact
+  dataFrom:
+    # The three strategy fields are the defaults. They are written out because the cluster
+    # adds them to every entry of a list, and Argo CD would report the added fields as a
+    # difference from Git.
+    - extract:
+        key: s3-keys-kubeflow
+        conversionStrategy: Default
+        decodingStrategy: None
+        metadataPolicy: None

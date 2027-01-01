@@ -1,0 +1,16 @@
+# The API server keeps uploaded pipeline definitions in the object store.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline
+  namespace: kubeflow
+spec:
+  template:
+    spec:
+      containers:
+        - name: ml-pipeline-api-server
+          env:
+            - name: OBJECTSTORECONFIG_HOST
+              value: seaweedfs-all-in-one.storage
+            - name: OBJECTSTORECONFIG_PORT
+              value: "8333"

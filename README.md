@@ -28,8 +28,9 @@ repository today.
 | Checks on every pull request: hooks, tests and a scan for secrets | Working |
 | Cluster created by Terraform, with Argo CD 3.6.7 installed | Working |
 | Every tool above installed from Git and kept in sync by Argo CD | Working |
-| Shared object storage (SeaweedFS), with keys created in the cluster and none in Git | Working |
-| MLflow and image builds, managed by Argo CD; Kubeflow Pipelines moved to the shared storage | Planned |
+| Shared object storage (SeaweedFS): one key pair per tool, created in the cluster, none in Git | Working |
+| Kubeflow Pipelines keeps its files in the shared storage | Working |
+| MLflow and image builds, managed by Argo CD | Planned |
 | Monitoring and automated retraining | Planned |
 
 The full plan, with the reason for every tool choice, is in [docs/PLAN.md](docs/PLAN.md).
@@ -134,15 +135,7 @@ cd dawnline
    The cluster is added to `~/.kube/config` as the context `kind-dawnline`, which becomes the
    current context. If you have set `KUBECONFIG`, it must name one existing file, not a list.
 
-2. Wait for Kubeflow Pipelines. Argo CD has been installing it since step 1; this command
-   installs nothing and returns when it is ready. On a new cluster that takes 10 to 15
-   minutes while images download.
-
-   ```bash
-   ./scripts/kubeflow-pipelines.sh wait
-   ```
-
-3. Wait for the networking layer: cert-manager for certificates, and Envoy Gateway with one
+2. Wait for the networking layer: cert-manager for certificates, and Envoy Gateway with one
    shared gateway as the entry point into the cluster. Argo CD has been installing both since
    step 1; this command installs nothing and returns when they are ready.
 
@@ -150,19 +143,27 @@ cd dawnline
    ./scripts/networking.sh wait
    ```
 
-4. Wait for KServe, which serves models. Argo CD installs it once the networking layer is
+3. Wait for KServe, which serves models. Argo CD installs it once the networking layer is
    healthy; this command installs nothing and returns when KServe is ready.
 
    ```bash
    ./scripts/kserve.sh wait
    ```
 
-5. Wait for the shared object storage: SeaweedFS, and External Secrets, which creates its
-   keys. Argo CD installs SeaweedFS once the tools of steps 2 and 3 are healthy; this command
-   installs nothing and returns when both are ready.
+4. Wait for the shared object storage: SeaweedFS, and External Secrets, which creates its
+   keys. Argo CD installs SeaweedFS once the tools of step 2 and External Secrets are healthy;
+   this command installs nothing and returns when both are ready.
 
    ```bash
    ./scripts/storage.sh wait
+   ```
+
+5. Wait for Kubeflow Pipelines. Argo CD installs it last, because it keeps its files in the
+   shared storage; this command installs nothing and returns when it is ready. On a new
+   cluster its own images take 10 to 15 minutes to download.
+
+   ```bash
+   ./scripts/kubeflow-pipelines.sh wait
    ```
 
 Steps 2 to 5 only wait, so they can be run in any order or in separate terminals.
@@ -197,16 +198,16 @@ Until then, check that the gateway and KServe are ready:
 The gateway `platform-gateway` should show `True` under `PROGRAMMED`, and the deployment
 `kserve-controller-manager` should show `1/1`.
 
-**Object storage.** Nothing uses it yet; Kubeflow Pipelines still has its own store. Check
-that it is ready:
+**Object storage.** Kubeflow Pipelines keeps its files here. Check that it is ready:
 
 ```bash
 ./scripts/storage.sh status
 ```
 
-The key `seaweedfs-s3-credentials` should show `SecretSynced`, and three buckets should be
+Every line under the keys heading should show `SecretSynced`, and three buckets should be
 listed: `data`, `kfp-artifacts` and `mlflow`. To look inside them, open the file browser
-at http://localhost:8888 with `./scripts/storage.sh ui`.
+at http://localhost:8888 with `./scripts/storage.sh ui`. After a pipeline run, its files are
+under `/buckets/kfp-artifacts`.
 
 ## Everyday commands
 
@@ -259,8 +260,8 @@ Helm chart.
 | `envoy-gateway` | Envoy Gateway 1.10.1, then the shared gateway once the controller is ready | `deploy/platform/envoy-gateway/` |
 | `external-secrets` | External Secrets Operator 3.0.0, which creates the passwords and keys the tools need, so that none is stored in Git | Its Helm chart, from `charts.external-secrets.io` |
 | `kserve` | KServe 0.21.0, then its model servers once the controller is ready | `deploy/platform/kserve/` |
-| `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3 | `deploy/platform/kubeflow-pipelines/` |
-| `seaweedfs` | SeaweedFS 4.60, the shared object storage: its keys first, then one pod, then the buckets `data`, `kfp-artifacts` and `mlflow` | Its Helm chart, from `seaweedfs.github.io`, with the settings and keys in `deploy/platform/seaweedfs/` |
+| `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3, without the object store it ships: its files go to the shared SeaweedFS | `deploy/platform/kubeflow-pipelines/` |
+| `seaweedfs` | SeaweedFS 4.60, the shared object storage: one key pair per tool first, then one pod, then the buckets `data`, `kfp-artifacts` and `mlflow` | Its Helm chart, from `seaweedfs.github.io`, with the settings and keys in `deploy/platform/seaweedfs/` |
 
 All belong to the Argo CD project `platform`, which allows only this cluster as the target.
 As sources it allows this repository and the Helm chart repositories listed at the top of
@@ -270,9 +271,10 @@ Kubeflow Pipelines' folder holds a stored copy of Kubeflow's install files, abou
 place of a link to them. The reason and the upgrade commands are at the top of
 `deploy/platform/kubeflow-pipelines/kustomization.yaml`.
 
-- A tool that needs another waits for it. Argo CD creates `kserve` and `seaweedfs` only when
-  the other four tools are healthy: `kserve` needs `cert-manager` and `envoy-gateway`, and
-  `seaweedfs` needs `external-secrets`.
+- A tool that needs another waits for it. Argo CD creates the applications in three rounds,
+  each once the round before is healthy: first `cert-manager`, `envoy-gateway` and
+  `external-secrets`; then `kserve` and `seaweedfs`; then `kubeflow-pipelines`, which needs
+  `seaweedfs`.
 - Argo CD reads GitHub, not your local folder. A change takes effect after it is pushed, and
   within two to three minutes, which is how often Argo CD looks.
 - A change made by hand in the cluster is undone, and removing a file from `deploy/apps/`
