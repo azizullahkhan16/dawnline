@@ -6,6 +6,7 @@ locals {
   # below refuses a chart from anywhere else, so a new chart's repository is added here.
   chart_repositories = [
     "https://charts.external-secrets.io",
+    "https://seaweedfs.github.io/seaweedfs/helm",
   ]
 }
 

@@ -1,0 +1,46 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: seaweedfs
+  # Argo CD only acts on applications in its own namespace.
+  namespace: argocd
+  labels:
+    # Tells the root application that this repository is the first of several sources, so it
+    # sets the repository and revision there and leaves the chart's alone
+    # (infra/terraform/bootstrap).
+    this-repo-source: first-of-several
+  annotations:
+    # After external-secrets (wave 0): the keys in deploy/platform/seaweedfs are made by it.
+    argocd.argoproj.io/sync-wave: "1"
+  finalizers:
+    # Removing this file uninstalls SeaweedFS; without the finalizer only the application is
+    # removed and the tool keeps running with nothing managing it. The stored files stay on
+    # the laptop either way.
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  # Created by infra/terraform/bootstrap, which also lists the chart repositories it allows.
+  project: platform
+  sources:
+    # The keys, and the chart's settings under the name "values".
+    - repoURL: https://github.com/azizullahkhan16/dawnline.git
+      targetRevision: master
+      path: deploy/platform/seaweedfs
+      ref: values
+    - repoURL: https://seaweedfs.github.io/seaweedfs/helm
+      chart: seaweedfs
+      targetRevision: 4.60.0
+      helm:
+        valueFiles:
+          - $values/deploy/platform/seaweedfs/values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: storage
+  syncPolicy:
+    # The default is to only report a difference and wait for a manual sync.
+    automated:
+      prune: true
+      # A change made by hand in the cluster is undone.
+      selfHeal: true
+    syncOptions:
+      # Neither the chart nor the folder creates the namespace, which PostgreSQL will share.
+      - CreateNamespace=true
