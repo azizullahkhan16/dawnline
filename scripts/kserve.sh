@@ -1,46 +1,38 @@
 #!/usr/bin/env bash
-# Install, check and remove KServe on the local kind cluster.
-# KServe depends on the networking layer, which Argo CD installs; scripts/networking.sh wait
-# returns when it is ready.
-# Usage: scripts/kserve.sh <install|status|uninstall> [--yes]
+# Wait for and check KServe, which serves models, on the local kind cluster.
+# Argo CD installs it from deploy/apps, after the networking layer it depends on; nothing is
+# installed from here.
+# Usage: scripts/kserve.sh <wait|status>
 set -euo pipefail
 
 # The cluster that scripts/cluster.sh creates. Every kubectl call names it, so a different
-# current context cannot send this install to another cluster.
+# current context cannot send a command to another cluster.
 readonly KUBE_CONTEXT="kind-dawnline"
 readonly KSERVE_NAMESPACE="kserve"
-readonly CERT_MANAGER_NAMESPACE="cert-manager"
-# The shared gateway; both must match deploy/platform/envoy-gateway/gateway/gateway.yaml.
-readonly GATEWAY_NAMESPACE="envoy-gateway-system"
-readonly GATEWAY_NAME="platform-gateway"
+# Both must match metadata in deploy/apps/kserve.yaml.
+readonly ARGOCD_NAMESPACE="argocd"
+readonly APPLICATION="kserve"
+# Argo CD creates the application only once cert-manager and Envoy Gateway are healthy, which
+# on a new cluster means after their images are downloaded.
+readonly APPLICATION_APPEAR_SECONDS=900
 # A new cluster has no images cached.
 readonly READY_TIMEOUT="600s"
-# One second turns "kubectl wait" into a check: networking must already be ready, and this
-# script must not sit waiting for it to become ready.
-readonly CHECK_TIMEOUT="1s"
-readonly APPLY_ATTEMPTS=6
-readonly APPLY_RETRY_SECONDS=10
-readonly MODEL_REMOVAL_TIMEOUT="180s"
-
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-readonly REPO_ROOT
-readonly MANIFESTS="${REPO_ROOT}/deploy/platform/kserve"
 
 usage() {
-  cat <<EOF
-Usage: scripts/kserve.sh <command> [--yes]
+  cat <<USAGE
+Usage: scripts/kserve.sh <command>
 
 Commands:
-  install    Install KServe from deploy/platform/kserve and wait until it is ready. Stops
-             before changing anything if the networking layer is missing or not ready.
-             Safe to run again.
-  status     Show KServe's deployment, served models and pods that are not ready
-  uninstall  Remove KServe and every served model with it (asks first; --yes skips the
-             question). The networking layer is left in place.
+  wait       Wait until Argo CD has installed KServe and it is ready. Changes nothing, so it
+             is safe to run at any time.
+  status     Show Argo CD's application, KServe's deployment, served models and pods that
+             are not ready
 
-Wait for the networking layer first with: scripts/networking.sh wait
-Served models are reached through its gateway: scripts/networking.sh forward
-EOF
+Argo CD installs KServe after: scripts/cluster.sh create
+Served models are reached through the gateway: scripts/networking.sh forward
+To remove KServe, delete every served model first, while its controller still runs to
+release them. Then remove deploy/apps/kserve.yaml and push; Argo CD uninstalls it.
+USAGE
 }
 
 die() {
@@ -61,56 +53,37 @@ require_cluster() {
     die "cannot reach the cluster '${KUBE_CONTEXT}'. Create or start it with scripts/cluster.sh"
 }
 
-# KServe must not start without the layer below it: without cert-manager its controller never
-# gets a webhook certificate and hangs, and without the gateway its models have no way in.
-# Ready is checked, not only present, so a layer Argo CD is still installing also stops here.
-require_networking() {
-  local hint="Wait for it with scripts/networking.sh wait, or see scripts/networking.sh status"
-
-  kctl wait --for=condition=Available deployment --all -n "${CERT_MANAGER_NAMESPACE}" \
-    --timeout="${CHECK_TIMEOUT}" >/dev/null 2>&1 ||
-    die "cert-manager is not installed or not ready. ${hint}"
-
-  kctl wait --for=condition=Programmed "gateway/${GATEWAY_NAME}" -n "${GATEWAY_NAMESPACE}" \
-    --timeout="${CHECK_TIMEOUT}" >/dev/null 2>&1 ||
-    die "the gateway '${GATEWAY_NAME}' is not installed or not ready. ${hint}"
-}
-
-# Both applies below pass through a webhook that rejects the request if it cannot be reached:
-# cert-manager's checks the Issuer and Certificates in step 1, KServe's the runtimes in step 2.
-# A webhook answers only once its certificate is in place, which can come after its
-# Deployment reports ready.
-apply_with_retry() {
-  local attempt
-  for ((attempt = 1; attempt <= APPLY_ATTEMPTS; attempt++)); do
-    if kctl apply "$@"; then
-      return 0
-    fi
-    echo "apply failed (attempt ${attempt} of ${APPLY_ATTEMPTS}); trying again in ${APPLY_RETRY_SECONDS}s" >&2
-    sleep "${APPLY_RETRY_SECONDS}"
+cmd_wait() {
+  local application="application.argoproj.io/${APPLICATION}"
+  local deadline=$((SECONDS + APPLICATION_APPEAR_SECONDS))
+  until kctl get "${application}" -n "${ARGOCD_NAMESPACE}" >/dev/null 2>&1; do
+    ((SECONDS < deadline)) ||
+      die "Argo CD has no application '${APPLICATION}'. It is created once the networking" \
+        "layer is healthy; see scripts/networking.sh status"
+    sleep 5
   done
-  die "kubectl apply $* kept failing"
-}
-
-cmd_install() {
-  require_networking
-
-  # --server-side: the InferenceService CRD is too large for a normal apply.
-  apply_with_retry --server-side -k "${MANIFESTS}/controller"
-  kctl wait --for=condition=Available deployment --all -n "${KSERVE_NAMESPACE}" \
-    --timeout="${READY_TIMEOUT}"
-  apply_with_retry --server-side -k "${MANIFESTS}/runtimes"
+  # Synced means every object was applied; Healthy means every applied object is ready.
+  kctl wait --for=jsonpath='{.status.sync.status}'=Synced "${application}" \
+    -n "${ARGOCD_NAMESPACE}" --timeout="${READY_TIMEOUT}"
+  kctl wait --for=jsonpath='{.status.health.status}'=Healthy "${application}" \
+    -n "${ARGOCD_NAMESPACE}" --timeout="${READY_TIMEOUT}"
 
   echo
   echo "KServe is ready. Check it with: scripts/kserve.sh status"
 }
 
 cmd_status() {
+  echo "== Argo CD application =="
+  kctl get "application.argoproj.io/${APPLICATION}" -n "${ARGOCD_NAMESPACE}" ||
+    echo "Argo CD has not created it yet; it waits for the networking layer."
+
   if ! kctl get namespace "${KSERVE_NAMESPACE}" >/dev/null 2>&1; then
-    echo "KServe is not installed. Install it with: scripts/kserve.sh install"
+    echo
+    echo "KServe is not installed yet. Wait for Argo CD with: scripts/kserve.sh wait"
     return
   fi
 
+  echo
   echo "== Deployments in ${KSERVE_NAMESPACE} =="
   kctl get deployments -n "${KSERVE_NAMESPACE}"
 
@@ -123,42 +96,13 @@ cmd_status() {
   kctl get pods -n "${KSERVE_NAMESPACE}" --field-selector=status.phase!=Running,status.phase!=Succeeded
 }
 
-# --ignore-not-found covers a missing object but not a missing resource type, which is what
-# a second run meets once the CRDs are gone. So a failed delete is reported, not fatal.
-delete_manifests() {
-  kctl delete -k "$1" --ignore-not-found ||
-    echo "warning: could not delete everything in $1 (fine if it was already removed)" >&2
-}
-
-cmd_uninstall() {
-  local assume_yes="${1:-}"
-  if [[ "${assume_yes}" != "--yes" ]]; then
-    local answer
-    read -r -p "Uninstall KServe from '${KUBE_CONTEXT}'? Every served model is deleted too. [y/N] " answer
-    [[ "${answer}" == "y" || "${answer}" == "Y" ]] || die "cancelled"
-  fi
-
-  # Models first, while KServe's controller still runs: it must release each model before
-  # Kubernetes lets it go, and without it the deletes below would hang.
-  if kctl get crd inferenceservices.serving.kserve.io >/dev/null 2>&1; then
-    kctl delete inferenceservices --all --all-namespaces --timeout="${MODEL_REMOVAL_TIMEOUT}"
-  fi
-
-  delete_manifests "${MANIFESTS}/runtimes"
-  delete_manifests "${MANIFESTS}/controller"
-
-  echo
-  echo "Uninstalled KServe. The networking layer is still installed; Argo CD manages it."
-}
-
 main() {
   local command="${1:-}"
   case "${command}" in
-    install | status | uninstall)
+    wait | status)
       require_tools
       require_cluster
-      shift
-      "cmd_${command}" "$@"
+      "cmd_${command}"
       ;;
     -h | --help | help | "")
       usage

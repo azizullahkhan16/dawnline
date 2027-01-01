@@ -3,7 +3,7 @@ kind: Gateway
 metadata:
   # Tools find the gateway by this namespace and name. KServe's copy of it is the
   # "kserveIngressGateway" value in deploy/platform/kserve/controller/inferenceservice-config.yaml,
-  # and scripts/networking.sh and scripts/kserve.sh use it too.
+  # and scripts/networking.sh uses it too.
   name: platform-gateway
   # Envoy Gateway's own namespace, which exists before any tool is installed. In a tool's
   # namespace the gateway could not be created until that tool was.
