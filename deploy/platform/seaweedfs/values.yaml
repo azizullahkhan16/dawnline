@@ -35,7 +35,7 @@ allInOne:
   podAnnotations:
     # SeaweedFS reads its list of users only when it starts. Changing this value restarts
     # the pod, so change it whenever a user is added in ./credentials.yaml.
-    dawnline/s3-users: kubeflow
+    dawnline/s3-users: kubeflow,mlflow
   data:
     # The default, emptyDir, loses every file when the pod restarts.
     type: persistentVolumeClaim

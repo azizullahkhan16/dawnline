@@ -7,6 +7,8 @@ locals {
   chart_repositories = [
     "https://charts.external-secrets.io",
     "https://seaweedfs.github.io/seaweedfs/helm",
+    # A chart kept in a container registry is named without a scheme (Argo CD's Helm guide).
+    "ghcr.io/mlflow/charts",
   ]
 }
 

@@ -11,5 +11,6 @@ resources:
   - external-secrets.yaml
   - kserve.yaml
   - kubeflow-pipelines.yaml
+  - mlflow.yaml
   - postgresql.yaml
   - seaweedfs.yaml
