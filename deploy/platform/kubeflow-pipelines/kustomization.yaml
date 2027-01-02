@@ -1,7 +1,8 @@
 # Kubeflow Pipelines. Installed by Argo CD (deploy/apps/kubeflow-pipelines.yaml).
 #
-# It keeps its files in the shared SeaweedFS (deploy/platform/seaweedfs), in the bucket
-# kfp-artifacts, and not in the SeaweedFS that Kubeflow ships. The shared store's address,
+# It keeps nothing in its own namespace. Its records (runs, pipelines, metadata) are in the
+# shared PostgreSQL (deploy/platform/postgresql), and its files are in the shared SeaweedFS
+# (deploy/platform/seaweedfs), in the bucket kfp-artifacts. The store's address,
 # seaweedfs-all-in-one.storage:8333, and the bucket's name are repeated in ./patches, once
 # for each part of Kubeflow that reads them.
 #
@@ -15,34 +16,26 @@
 # the version in both commands, run them from this folder, and commit the result:
 #
 #   kubectl kustomize "github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=2.18.3" > upstream/cluster-scoped-resources.yaml
-#   kubectl kustomize "github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=2.18.3" > upstream/platform-agnostic.yaml
+#   kubectl kustomize "github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic-postgresql?ref=2.18.3" > upstream/platform-agnostic-postgresql.yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   # The namespace, resource types (CRDs) and cluster-wide roles.
   - upstream/cluster-scoped-resources.yaml
-  # Everything that runs in the kubeflow namespace. platform-agnostic, not the env/dev that
-  # Kubeflow's install guide uses: at this tag env/dev sets every Kubeflow image to "master"
-  # and adds two deployments that only work on Google Cloud.
-  - upstream/platform-agnostic.yaml
+  # Everything that runs in the kubeflow namespace. Kubeflow's variant for PostgreSQL, not
+  # its default for MySQL, so that every tool's records are in one database server. Not the
+  # env/dev that Kubeflow's install guide uses: at this tag env/dev sets every Kubeflow image
+  # to "master" and adds two deployments that only work on Google Cloud.
+  - upstream/platform-agnostic-postgresql.yaml
+  - database-credentials.yaml
   - object-store-keys.yaml
 patches:
-  # MySQL (run history, metadata) keeps its data across a cluster rebuild. Upstream names no
-  # class, so it would get kind's default one, whose data is deleted with the cluster. The
-  # class is defined in infra/terraform/bootstrap/main.tf.
-  - target:
-      kind: PersistentVolumeClaim
-    patch: |-
-      - op: add
-        path: /spec/storageClassName
-        value: retained
-
   # The four parts of Kubeflow that name the object store.
   - path: patches/api-server.yaml
   - path: patches/launcher.yaml
   - path: patches/workflow-controller.yaml
   - path: patches/ui.yaml
-  # The API server reads the bucket's name from here.
+  # Every part of Kubeflow reads the bucket's name and the database's address from here.
   - target:
       kind: ConfigMap
       name: pipeline-install-config
@@ -50,6 +43,61 @@ patches:
       - op: replace
         path: /data/bucketName
         value: kfp-artifacts
+      - op: replace
+        path: /data/postgresHost
+        value: postgresql.storage
+      # Upstream leaves this empty on purpose, and Kubeflow then refuses to connect: whether
+      # the connection is encrypted has to be chosen. The shared PostgreSQL offers no
+      # encryption, and the connection does not leave the cluster.
+      - op: replace
+        path: /data/postgresExtraParams
+        value: '{"sslmode":"disable"}'
+
+  # The PostgreSQL that Kubeflow ships, and its Secret with a password that is public in
+  # Kubeflow's repository. database-credentials.yaml creates the Secret of the same name.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: postgres
+        namespace: kubeflow
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: postgres-service
+        namespace: kubeflow
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: postgres-pvc
+        namespace: kubeflow
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: postgresql
+        namespace: kubeflow
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: postgres-secret
+        namespace: kubeflow
+      $patch: delete
+  # MySQL's user name and password, which this variant still ships and nothing reads.
+  - patch: |-
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: mysql-secret
+        namespace: kubeflow
+      $patch: delete
 
   # The SeaweedFS that Kubeflow ships, and its Secret with keys that are public in Kubeflow's
   # repository. object-store-keys.yaml creates the Secret of the same name.

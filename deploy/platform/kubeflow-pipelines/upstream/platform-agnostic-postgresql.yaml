@@ -108,7 +108,7 @@ kind: ServiceAccount
 metadata:
   labels:
     application-crd-id: kubeflow-pipelines
-  name: mysql
+  name: pipeline-runner
   namespace: kubeflow
 ---
 apiVersion: v1
@@ -116,7 +116,7 @@ kind: ServiceAccount
 metadata:
   labels:
     application-crd-id: kubeflow-pipelines
-  name: pipeline-runner
+  name: postgresql
   namespace: kubeflow
 ---
 apiVersion: v1
@@ -1141,6 +1141,7 @@ data:
   ARTIFACTS_PROXY_ENABLED: "false"
   BLOCK_V1_PIPELINES: "false"
   ConMaxLifeTime: 120s
+  DBDriverName: pgx
   DEFAULT_CACHE_STALENESS: ""
   DRIVER_POD_ANNOTATIONS: ""
   DRIVER_POD_LABELS: ""
@@ -1171,6 +1172,9 @@ data:
   mysqlHost: mysql
   mysqlPort: "3306"
   pipelineDb: mlpipeline
+  postgresExtraParams: ""
+  postgresHost: postgres-service
+  postgresPort: "5432"
   warning: |
     1. Do not use kubectl to edit this configmap, because some values are used
     during kustomize build. Instead, change the configmap and apply the entire
@@ -1269,6 +1273,19 @@ metadata:
 stringData:
   password: ""
   username: root
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    application-crd-id: kubeflow-pipelines
+  name: postgres-secret
+  namespace: kubeflow
+stringData:
+  password: password
+  root_password: password
+  username: user
+type: Opaque
 ---
 apiVersion: v1
 kind: Service
@@ -1386,16 +1403,17 @@ apiVersion: v1
 kind: Service
 metadata:
   labels:
+    app: postgres
     application-crd-id: kubeflow-pipelines
-  name: mysql
+  name: postgres-service
   namespace: kubeflow
 spec:
   ports:
-  - port: 3306
+  - port: 5432
     protocol: TCP
-    targetPort: 3306
+    targetPort: 5432
   selector:
-    app: mysql
+    app: postgres
     application-crd-id: kubeflow-pipelines
 ---
 apiVersion: v1
@@ -1451,8 +1469,9 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   labels:
+    app: postgres
     application-crd-id: kubeflow-pipelines
-  name: mysql-pv-claim
+  name: postgres-pvc
   namespace: kubeflow
 spec:
   accessModes:
@@ -1546,14 +1565,20 @@ spec:
       containers:
       - args:
         - --db_driver=$(DBCONFIG_DRIVER)
-        - --db_host=$(DBCONFIG_HOST_NAME)
-        - --db_port=$(DBCONFIG_PORT)
+        - --db_host=$(DBCONFIG_POSTGRESQLCONFIG_HOST)
+        - --db_port=$(DBCONFIG_POSTGRESQLCONFIG_PORT)
         - --db_name=$(DBCONFIG_DB_NAME)
-        - --db_user=$(DBCONFIG_USER)
-        - --db_password=$(DBCONFIG_PASSWORD)
+        - --db_user=$(DBCONFIG_POSTGRESQLCONFIG_USER)
+        - --db_password=$(DBCONFIG_POSTGRESQLCONFIG_PASSWORD)
+        - --db_extra_params=$(DBCONFIG_POSTGRESQLCONFIG_EXTRAPARAMS)
         - --namespace_to_watch=$(NAMESPACE_TO_WATCH)
         - --listen_port=$(WEBHOOK_PORT)
         env:
+        - name: LOG_LEVEL
+          valueFrom:
+            configMapKeyRef:
+              key: LOG_LEVEL
+              name: pipeline-install-config
         - name: DEFAULT_CACHE_STALENESS
           valueFrom:
             configMapKeyRef:
@@ -1575,32 +1600,37 @@ spec:
               key: cacheNodeRestrictions
               name: pipeline-install-config
         - name: DBCONFIG_DRIVER
-          value: mysql
+          value: pgx
         - name: DBCONFIG_DB_NAME
           valueFrom:
             configMapKeyRef:
               key: cacheDb
               name: pipeline-install-config
-        - name: DBCONFIG_HOST_NAME
+        - name: DBCONFIG_POSTGRESQLCONFIG_HOST
           valueFrom:
             configMapKeyRef:
-              key: mysqlHost
+              key: postgresHost
               name: pipeline-install-config
-        - name: DBCONFIG_PORT
+        - name: DBCONFIG_POSTGRESQLCONFIG_PORT
           valueFrom:
             configMapKeyRef:
-              key: mysqlPort
+              key: postgresPort
               name: pipeline-install-config
-        - name: DBCONFIG_USER
+        - name: DBCONFIG_POSTGRESQLCONFIG_USER
           valueFrom:
             secretKeyRef:
               key: username
-              name: mysql-secret
-        - name: DBCONFIG_PASSWORD
+              name: postgres-secret
+        - name: DBCONFIG_POSTGRESQLCONFIG_PASSWORD
           valueFrom:
             secretKeyRef:
               key: password
-              name: mysql-secret
+              name: postgres-secret
+        - name: DBCONFIG_POSTGRESQLCONFIG_EXTRAPARAMS
+          valueFrom:
+            configMapKeyRef:
+              key: postgresExtraParams
+              name: pipeline-install-config
         - name: NAMESPACE_TO_WATCH
           valueFrom:
             fieldRef:
@@ -1726,42 +1756,45 @@ spec:
     spec:
       containers:
       - args:
-        - --grpc_port=8080
-        - --mysql_config_database=$(MYSQL_DATABASE)
-        - --mysql_config_host=$(MYSQL_HOST)
-        - --mysql_config_port=$(MYSQL_PORT)
-        - --mysql_config_user=$(DBCONFIG_USER)
-        - --mysql_config_password=$(DBCONFIG_PASSWORD)
+        - --grpc_port=$(METADATA_GRPC_SERVICE_PORT)
+        - --metadata_source_config_type=postgresql
+        - --postgres_config_host=$(POSTGRES_HOST)
+        - --postgres_config_port=$(POSTGRES_PORT)
+        - --postgres_config_dbname=$(POSTGRES_DBNAME)
+        - --postgres_config_user=$(POSTGRES_USER)
+        - --postgres_config_password=$(POSTGRES_PASSWORD)
         - --enable_database_upgrade=true
-        - --grpc_channel_arguments=grpc.max_metadata_size=16384,grpc.max_receive_message_length=104857600,grpc.max_send_message_length=104857600
+        - --grpc_channel_arguments=grpc.max_metadata_size=16384
         command:
         - /bin/metadata_store_server
         env:
-        - name: DBCONFIG_USER
+        - name: METADATA_GRPC_SERVICE_PORT
+          valueFrom:
+            configMapKeyRef:
+              key: METADATA_GRPC_SERVICE_PORT
+              name: metadata-grpc-configmap
+        - name: POSTGRES_HOST
+          valueFrom:
+            configMapKeyRef:
+              key: postgresHost
+              name: pipeline-install-config
+        - name: POSTGRES_PORT
+          valueFrom:
+            configMapKeyRef:
+              key: postgresPort
+              name: pipeline-install-config
+        - name: POSTGRES_USER
           valueFrom:
             secretKeyRef:
               key: username
-              name: mysql-secret
-        - name: DBCONFIG_PASSWORD
+              name: postgres-secret
+        - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
               key: password
-              name: mysql-secret
-        - name: MYSQL_DATABASE
-          valueFrom:
-            configMapKeyRef:
-              key: mlmdDb
-              name: pipeline-install-config
-        - name: MYSQL_HOST
-          valueFrom:
-            configMapKeyRef:
-              key: mysqlHost
-              name: pipeline-install-config
-        - name: MYSQL_PORT
-          valueFrom:
-            configMapKeyRef:
-              key: mysqlPort
-              name: pipeline-install-config
+              name: postgres-secret
+        - name: POSTGRES_DBNAME
+          value: mlmdpostgres
         image: gcr.io/tfx-oss-public/ml_metadata_store_server:1.14.0
         livenessProbe:
           initialDelaySeconds: 3
@@ -1813,12 +1846,12 @@ spec:
         - name: WAIT_HOST
           valueFrom:
             configMapKeyRef:
-              key: mysqlHost
+              key: postgresHost
               name: pipeline-install-config
         - name: WAIT_PORT
           valueFrom:
             configMapKeyRef:
-              key: mysqlPort
+              key: postgresPort
               name: pipeline-install-config
         image: docker.io/alpine:3.23.8@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
         name: wait-for-database
@@ -1954,34 +1987,15 @@ spec:
     spec:
       containers:
       - env:
-        - name: ENABLE_PYTHON_VISUALIZATIONS
-          value: "false"
-        - name: PUBLISH_LOGS
-          value: "true"
-        - name: LOG_LEVEL
-          value: info
-        - name: PIPELINE_LOG_LEVEL
-          value: "1"
         - name: AUTO_UPDATE_PIPELINE_DEFAULT_VERSION
           valueFrom:
             configMapKeyRef:
               key: autoUpdatePipelineDefaultVersion
               name: pipeline-install-config
-        - name: CRON_SCHEDULE_TIMEZONE
-          valueFrom:
-            configMapKeyRef:
-              key: cronScheduleTimezone
-              name: pipeline-install-config
-        - name: POD_NAME
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.name
         - name: POD_NAMESPACE
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
-        - name: CLUSTER_DOMAIN
-          value: cluster.local
         - name: OBJECTSTORECONFIG_SECURE
           value: "false"
         - name: OBJECTSTORECONFIG_BUCKETNAME
@@ -1993,65 +2007,45 @@ spec:
           value: seaweedfs.kubeflow
         - name: OBJECTSTORECONFIG_PORT
           value: "9000"
-        - name: DBCONFIG_USER
-          valueFrom:
-            secretKeyRef:
-              key: username
-              name: mysql-secret
-        - name: DBCONFIG_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              key: password
-              name: mysql-secret
-        - name: DBCONFIG_DBNAME
-          valueFrom:
-            configMapKeyRef:
-              key: pipelineDb
-              name: pipeline-install-config
-        - name: DBCONFIG_HOST
-          valueFrom:
-            configMapKeyRef:
-              key: mysqlHost
-              name: pipeline-install-config
-        - name: DBCONFIG_PORT
-          valueFrom:
-            configMapKeyRef:
-              key: mysqlPort
-              name: pipeline-install-config
         - name: DBCONFIG_CONMAXLIFETIME
           valueFrom:
             configMapKeyRef:
               key: ConMaxLifeTime
               name: pipeline-install-config
-        - name: DB_DRIVER_NAME
+        - name: DBDRIVERNAME
           valueFrom:
             configMapKeyRef:
-              key: dbType
+              key: DBDriverName
               name: pipeline-install-config
-        - name: DBCONFIG_MYSQLCONFIG_USER
+        - name: DBCONFIG_POSTGRESQLCONFIG_USER
           valueFrom:
             secretKeyRef:
               key: username
-              name: mysql-secret
-        - name: DBCONFIG_MYSQLCONFIG_PASSWORD
+              name: postgres-secret
+        - name: DBCONFIG_POSTGRESQLCONFIG_PASSWORD
           valueFrom:
             secretKeyRef:
               key: password
-              name: mysql-secret
-        - name: DBCONFIG_MYSQLCONFIG_DBNAME
+              name: postgres-secret
+        - name: DBCONFIG_POSTGRESQLCONFIG_DBNAME
           valueFrom:
             configMapKeyRef:
               key: pipelineDb
               name: pipeline-install-config
-        - name: DBCONFIG_MYSQLCONFIG_HOST
+        - name: DBCONFIG_POSTGRESQLCONFIG_HOST
           valueFrom:
             configMapKeyRef:
-              key: mysqlHost
+              key: postgresHost
               name: pipeline-install-config
-        - name: DBCONFIG_MYSQLCONFIG_PORT
+        - name: DBCONFIG_POSTGRESQLCONFIG_PORT
           valueFrom:
             configMapKeyRef:
-              key: mysqlPort
+              key: postgresPort
+              name: pipeline-install-config
+        - name: DBCONFIG_POSTGRESQLCONFIG_EXTRAPARAMS
+          valueFrom:
+            configMapKeyRef:
+              key: postgresExtraParams
               name: pipeline-install-config
         - name: OBJECTSTORECONFIG_ACCESSKEY
           valueFrom:
@@ -2063,6 +2057,37 @@ spec:
             secretKeyRef:
               key: secretkey
               name: mlpipeline-minio-artifact
+        - name: BLOCK_V1_PIPELINES
+          valueFrom:
+            configMapKeyRef:
+              key: BLOCK_V1_PIPELINES
+              name: pipeline-install-config
+              optional: true
+        - name: V1_ALLOWED_NAMESPACES
+          valueFrom:
+            configMapKeyRef:
+              key: V1_ALLOWED_NAMESPACES
+              name: pipeline-install-config
+              optional: true
+        - name: ENABLE_PYTHON_VISUALIZATIONS
+          value: "false"
+        - name: PUBLISH_LOGS
+          value: "true"
+        - name: LOG_LEVEL
+          value: info
+        - name: PIPELINE_LOG_LEVEL
+          value: "1"
+        - name: CRON_SCHEDULE_TIMEZONE
+          valueFrom:
+            configMapKeyRef:
+              key: cronScheduleTimezone
+              name: pipeline-install-config
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: CLUSTER_DOMAIN
+          value: cluster.local
         - name: V2_DRIVER_IMAGE
           value: ghcr.io/kubeflow/kfp-driver:2.18.3
         - name: V2_LAUNCHER_IMAGE
@@ -2091,18 +2116,6 @@ spec:
           valueFrom:
             configMapKeyRef:
               key: defaultSecurityContextHostUsers
-              name: pipeline-install-config
-              optional: true
-        - name: BLOCK_V1_PIPELINES
-          valueFrom:
-            configMapKeyRef:
-              key: BLOCK_V1_PIPELINES
-              name: pipeline-install-config
-              optional: true
-        - name: V1_ALLOWED_NAMESPACES
-          valueFrom:
-            configMapKeyRef:
-              key: V1_ALLOWED_NAMESPACES
               name: pipeline-install-config
               optional: true
         - name: DRIVER_POD_LABELS
@@ -2212,12 +2225,12 @@ spec:
         - name: WAIT_HOST
           valueFrom:
             configMapKeyRef:
-              key: mysqlHost
+              key: postgresHost
               name: pipeline-install-config
         - name: WAIT_PORT
           valueFrom:
             configMapKeyRef:
-              key: mysqlPort
+              key: postgresPort
               name: pipeline-install-config
         image: docker.io/alpine:3.23.8@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
         name: wait-for-database
@@ -2784,42 +2797,53 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   labels:
-    app: mysql
+    app: postgres
     application-crd-id: kubeflow-pipelines
-  name: mysql
+  name: postgres
   namespace: kubeflow
 spec:
   selector:
     matchLabels:
-      app: mysql
+      app: postgres
       application-crd-id: kubeflow-pipelines
   strategy:
     type: Recreate
   template:
     metadata:
       labels:
-        app: mysql
+        app: postgres
         application-crd-id: kubeflow-pipelines
     spec:
       containers:
-      - args:
-        - --datadir
-        - /var/lib/mysql
-        - --authentication-policy=mysql_native_password
-        - --mysql-native-password=ON
-        - --disable-log-bin
-        env:
-        - name: MYSQL_ALLOW_EMPTY_PASSWORD
-          value: "true"
-        image: mysql:8.4.13@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
-        name: mysql
+      - env:
+        - name: POSTGRES_DB
+          value: postgres
+        - name: POSTGRES_USER
+          value: user
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: root_password
+              name: postgres-secret
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        image: docker.io/postgres:18.7-alpine3.23@sha256:339a86bf416979bb4d3d2e30a1f9e096e7302564faff4151b804cf53463059d5
+        name: postgres
         ports:
-        - containerPort: 3306
-          name: mysql
-        resources:
-          requests:
-            cpu: 100m
-            memory: 800Mi
+        - containerPort: 5432
+          name: postgres
+        readinessProbe:
+          exec:
+            command:
+            - psql
+            - -U
+            - user
+            - -d
+            - postgres
+            - -c
+            - SELECT 1
+          initialDelaySeconds: 15
+          timeoutSeconds: 2
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -2831,19 +2855,19 @@ spec:
           seccompProfile:
             type: RuntimeDefault
         volumeMounts:
-        - mountPath: /var/lib/mysql
-          name: mysql-persistent-storage
+        - mountPath: /var/lib/postgresql/data
+          name: postgres-stateful-data
       securityContext:
         fsGroup: 999
         fsGroupChangePolicy: OnRootMismatch
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
-      serviceAccountName: mysql
+      serviceAccountName: postgresql
       volumes:
-      - name: mysql-persistent-storage
+      - name: postgres-stateful-data
         persistentVolumeClaim:
-          claimName: mysql-pv-claim
+          claimName: postgres-pvc
 ---
 apiVersion: apps/v1
 kind: Deployment

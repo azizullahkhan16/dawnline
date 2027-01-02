@@ -27,15 +27,15 @@ Commands:
              installs it last, after the shared storage, and on a new cluster its own
              images take 10 to 15 minutes to download. Changes nothing, so it is safe to
              run at any time.
-  status     Show Argo CD's application, deployments, volume claims and pods that are not
-             ready
+  status     Show Argo CD's application, deployments, the copied database password and
+             storage keys, and pods that are not ready
   ui         Forward the web UI to http://localhost:${UI_PORT} until you press Ctrl+C
              (set UI_PORT to use another port)
 
 Argo CD installs Kubeflow Pipelines after: scripts/cluster.sh create
 To remove it, remove deploy/apps/kubeflow-pipelines.yaml and push; Argo CD uninstalls it.
-Run history stays on the data volume and comes back with the next install. The files of
-the runs are in the shared storage: scripts/storage.sh
+Run history and the files of the runs stay in the shared storage (scripts/storage.sh) and
+come back with the next install.
 USAGE
 }
 
@@ -96,8 +96,8 @@ cmd_status() {
   kctl get deployments -n "${NAMESPACE}"
 
   echo
-  echo "== Volume claims =="
-  kctl get pvc -n "${NAMESPACE}"
+  echo "== Database password and storage keys, copied by External Secrets =="
+  kctl get externalsecrets.external-secrets.io -n "${NAMESPACE}"
 
   echo
   echo "== Pods that are not Running or Completed =="
