@@ -258,6 +258,8 @@ Each becomes a short decision record in the repo. These are good interview mater
   - Kubeflow Pipelines needed nothing besides the route.
   - The routes write out the fields the cluster adds by default (`group`, `kind`, `weight`, `matches`), so Argo CD sees no difference from Git.
   - The `ui` commands of the tools' scripts stay. They need no gateway, and `localhost` resolves on every system, which a name ending in `.localhost` is only known to do in browsers and on Windows 11.
+  - Result on the cluster, 2 January 2027: all ten applications Synced and Healthy; the three routes accepted by the gateway with their backends resolved; each name answers 200 through the gateway and a name with no route answers 404; all three dashboards opened in the browser. Argo CD's server and MLflow each restarted once to take their new setting. Memory about 9.0 GB of 15.36 GB.
+  - Not tested: the upload of a large model through the gateway, and a request held open longer than Envoy's idle limit of 5 minutes.
   - Not built: HTTPS on the gateway, and a route for the `argocd` command-line tool, which speaks gRPC.
 - **No feature store at first.** Features here are time lags and weather, computed in one place. Feast 0.69 is a stretch goal, added only if a real need appears.
 - **Kubeflow over Airflow.** They were close in postings (29% and 24%). Kubeflow is ML-specific and Kubernetes-native. Airflow 3.4.1 is the fallback if Kubeflow is unstable on this laptop.
