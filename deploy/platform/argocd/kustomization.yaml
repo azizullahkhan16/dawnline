@@ -1,0 +1,7 @@
+# What Argo CD needs from the platform it installs. Argo CD itself is installed by Terraform
+# (infra/terraform/bootstrap), before the gateway and its resource types exist, so its route
+# cannot be part of that install. Applied by Argo CD (deploy/apps/argocd-route.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - route.yaml

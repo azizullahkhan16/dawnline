@@ -5,7 +5,4 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - credentials.yaml
-commonAnnotations:
-  # Before the chart's objects (wave 0): Argo CD waits until both Secrets exist, so the
-  # MLflow pod does not start without them.
-  argocd.argoproj.io/sync-wave: "-1"
+  - route.yaml

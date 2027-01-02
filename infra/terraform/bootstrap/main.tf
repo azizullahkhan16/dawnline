@@ -60,6 +60,13 @@ resource "helm_release" "argocd" {
     # Sends messages to chat or email; nothing is set up to receive them.
     notifications = { enabled = false }
     configs = {
+      params = {
+        # Argo CD serves plain HTTP. Its screen is opened through the shared gateway
+        # (deploy/platform/argocd/route.yaml), and the default, HTTPS with a certificate
+        # Argo CD signs itself, would have the gateway refuse the connection. Argo CD's
+        # guide to the Gateway API gives this setting for a gateway that ends TLS itself.
+        "server.insecure" = true
+      }
       cm = {
         # Argo CD stopped judging the health of an Application in 1.8, so the root application
         # treats a child as ready the moment it exists. With this check, copied from Argo CD's

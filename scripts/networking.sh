@@ -35,7 +35,9 @@ Commands:
   status     Show Argo CD's applications, both tools' deployments, the gateway, the routes
              attached to it and pods that are not ready
   forward    Forward the gateway to http://localhost:${FORWARD_PORT} until you press Ctrl+C
-             (set FORWARD_PORT to use another port)
+             (set FORWARD_PORT to use another port), and list the addresses on it. The
+             dashboards open in a browser under their own names, such as
+             http://mlflow.localhost:${FORWARD_PORT}
 
 Argo CD installs the layer after: scripts/cluster.sh create
 To remove a part of it, remove its file from deploy/apps and push; Argo CD uninstalls it.
@@ -133,8 +135,12 @@ cmd_forward() {
     die "the gateway's Service was not found. Wait for networking with: scripts/networking.sh wait"
 
   echo "Gateway: http://localhost:${FORWARD_PORT}  (Ctrl+C to stop)"
-  echo "The gateway picks the destination by host name, so send each request with the"
-  echo "destination's host in the Host header. scripts/networking.sh status lists the routes."
+  echo "The gateway picks the destination by host name. Addresses on it now:"
+  kctl get httproutes.gateway.networking.k8s.io --all-namespaces \
+    -o jsonpath='{range .items[*]}{range .spec.hostnames[*]}{@}{"\n"}{end}{end}' |
+    sort -u | sed "s|.*|  http://&:${FORWARD_PORT}|"
+  echo "A name ending in .localhost opens in a browser. Any other is reached at"
+  echo "http://localhost:${FORWARD_PORT} with that name in the Host header."
   kctl port-forward -n "${GATEWAY_NAMESPACE}" "service/${service}" "${FORWARD_PORT}:80"
 }
 
