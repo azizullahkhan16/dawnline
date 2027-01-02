@@ -1,0 +1,39 @@
+# Opens the Argo CD screen through the shared gateway, under its own name. Argo CD's guide
+# to the Gateway API has the same route. It needs Argo CD to serve plain HTTP, which is
+# set in infra/terraform/bootstrap/main.tf.
+#
+# group, kind, weight and matches are the defaults. They are written out because the cluster
+# adds them to every entry of a list, and Argo CD could report the added fields as a
+# difference from Git.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: argocd
+  namespace: argocd
+spec:
+  parentRefs:
+    # The one shared gateway (deploy/platform/envoy-gateway/gateway/gateway.yaml).
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: platform-gateway
+      namespace: envoy-gateway-system
+  hostnames:
+    # A browser resolves every name ending in .localhost to the laptop itself, so no DNS
+    # entry or hosts file is needed.
+    - argocd.localhost
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: argocd-server
+          port: 80
+          weight: 1
+      timeouts:
+        # No limit. The gateway otherwise ends every request after 15 seconds (Envoy's
+        # default, in Envoy Gateway's "HTTP Timeouts" task), and the screen keeps one
+        # request open for as long as it is shown, to receive changes.
+        request: 0s

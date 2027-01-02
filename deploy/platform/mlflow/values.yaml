@@ -5,6 +5,14 @@ server:
     # Each worker is a whole copy of the server in memory. The default of four is for many
     # users; this server has one.
     workers: 2
+    # MLflow answers only requests addressed to a name on this list, and setting it
+    # replaces the default list. mlflow.localhost is the name on the gateway
+    # (./route.yaml). The other two are kept from the default: localhost for
+    # scripts/mlflow.sh ui, and the cluster's own names for tools inside it.
+    allowed_hosts: "mlflow.localhost,mlflow.localhost:*,localhost:*,*.svc.cluster.local:*"
+    # MLflow refuses a change (register, rename, delete) made from a page at any address
+    # other than localhost unless the address is listed here.
+    cors_allowed_origins: "http://mlflow.localhost:*"
 
 mlflow:
   # Runs, metrics and the model registry go to the shared PostgreSQL. The address holds the

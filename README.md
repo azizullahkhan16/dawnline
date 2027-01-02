@@ -32,6 +32,7 @@ repository today.
 | Kubeflow Pipelines keeps its files in the shared SeaweedFS and its records in the shared PostgreSQL | Working |
 | Shared PostgreSQL, one database per tool, with passwords created in the cluster | Working |
 | MLflow in the cluster, with its records in PostgreSQL and its files in SeaweedFS | Working |
+| Argo CD, Kubeflow Pipelines and MLflow open through the shared gateway, each under its own name | Working |
 | Image builds, managed by Argo CD | Planned |
 | Monitoring and automated retraining | Planned |
 
@@ -181,7 +182,7 @@ Steps 2 to 6 only wait, so they can be run in any order or in separate terminals
 
 ### Check that it works
 
-**Argo CD.** It installs every tool on its own after the cluster is created. All nine
+**Argo CD.** It installs every tool on its own after the cluster is created. All ten
 applications should show `Synced` and `Healthy`:
 
 ```bash
@@ -190,6 +191,29 @@ kubectl --context kind-dawnline -n argocd get applications.argoproj.io
 
 The full name is needed: Kubeflow Pipelines brings a resource type that is also called
 `applications`, and the short name then lists that one, which is empty.
+
+**Dashboards.** One command opens the shared gateway, and each dashboard has its own name on
+it. The command keeps running until you press Ctrl+C.
+
+```bash
+./scripts/networking.sh forward
+```
+
+| Dashboard | Address |
+|---|---|
+| Argo CD | http://argocd.localhost:8081 |
+| Kubeflow Pipelines | http://kubeflow.localhost:8081 |
+| MLflow | http://mlflow.localhost:8081 |
+
+A browser resolves every name ending in `.localhost` to the laptop, so nothing has to be
+set up. Argo CD asks for a login: the user is `admin`, and this prints the password that
+Argo CD generated for this cluster:
+
+```bash
+kubectl --context kind-dawnline -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d
+```
+
+The commands below open one tool each without the gateway.
 
 **Pipelines.** Open the UI at http://localhost:8080 and create a run from one of the two tutorial
 pipelines that come preloaded. The command keeps running until you press Ctrl+C.
@@ -239,6 +263,8 @@ MLFLOW_TRACKING_URI=http://localhost:5000 uv run python -m dawnline.training.tra
 ```
 
 The run should appear in the experiment, and its model's files should open in the screen.
+With the gateway open, `http://mlflow.localhost:8081` works as the address too, where Python
+resolves the name; it does on Windows 11, and macOS and Linux are not checked.
 The laptop needs no storage keys: it sends the files to MLflow, which writes them to the
 bucket `mlflow`. Runs recorded earlier in `mlflow.db` are not copied over.
 
@@ -254,7 +280,7 @@ bucket `mlflow`. Runs recorded earlier in `mlflow.db` are not copied over.
 | `./scripts/mlflow.sh status` | Argo CD's application, MLflow's deployment and its copied database address and storage keys |
 | `./scripts/mlflow.sh ui` | Opens MLflow at http://localhost:5000, which is also where training sends its runs |
 | `./scripts/networking.sh status` | Argo CD's applications, cert-manager, Envoy Gateway, the gateway and the routes attached to it |
-| `./scripts/networking.sh forward` | Opens the gateway at http://localhost:8081, where served models are reached |
+| `./scripts/networking.sh forward` | Opens the gateway at http://localhost:8081 and lists the addresses on it: the dashboards under their own names, and served models |
 | `./scripts/kserve.sh status` | Argo CD's application, KServe's controller and every served model |
 | `./scripts/storage.sh status` | Argo CD's applications, the pods and volume claims of SeaweedFS and PostgreSQL, the keys and passwords, the buckets and the databases |
 | `./scripts/storage.sh ui` | Opens SeaweedFS's file browser at http://localhost:8888 |
@@ -294,6 +320,7 @@ Helm chart.
 | `cert-manager` | cert-manager 1.22.0 | `deploy/platform/cert-manager/` |
 | `envoy-gateway` | Envoy Gateway 1.10.1, then the shared gateway once the controller is ready | `deploy/platform/envoy-gateway/` |
 | `external-secrets` | External Secrets Operator 3.0.0, which creates the passwords and keys the tools need, so that none is stored in Git | Its Helm chart, from `charts.external-secrets.io` |
+| `argocd-route` | The route that opens Argo CD's own screen through the gateway. Argo CD itself is installed by Terraform | `deploy/platform/argocd/` |
 | `kserve` | KServe 0.21.0, then its model servers once the controller is ready | `deploy/platform/kserve/` |
 | `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3 in its variant for PostgreSQL, without the database and object store it ships: its records go to the shared PostgreSQL and its files to the shared SeaweedFS | `deploy/platform/kubeflow-pipelines/` |
 | `mlflow` | MLflow 3.19.0: its database address and storage keys first, copied from `storage`, then the server | Its Helm chart, from `ghcr.io/mlflow/charts`, with the settings and copies in `deploy/platform/mlflow/` |
@@ -310,7 +337,7 @@ place of a link to them. The reason and the upgrade commands are at the top of
 
 - A tool that needs another waits for it. Argo CD creates the applications in three rounds,
   each once the round before is healthy: first `cert-manager`, `envoy-gateway` and
-  `external-secrets`; then `kserve`, `postgresql` and `seaweedfs`; then `kubeflow-pipelines`
+  `external-secrets`; then `argocd-route`, `kserve`, `postgresql` and `seaweedfs`; then `kubeflow-pipelines`
   and `mlflow`, which keep their data in the two before them.
 - Argo CD reads GitHub, not your local folder. A change takes effect after it is pushed, and
   within two to three minutes, which is how often Argo CD looks.
@@ -561,7 +588,8 @@ uv run pytest
   were run with Terraform 1.14.4 on Windows 11. The provider versions are locked for Linux and
   macOS too, but nothing has been run there.
 - **Connections inside the cluster are not encrypted:** the tools reach PostgreSQL and
-  SeaweedFS over plain connections that do not leave the cluster. A managed database and
+  SeaweedFS, and the gateway reaches Argo CD, over plain connections that do not leave the
+  cluster. A managed database and
   object store in a cloud are reached over TLS.
 - **Kubeflow's database user may create databases:** Kubeflow Pipelines creates its three
   databases itself and stops if it may not. Its user cannot read another tool's tables.
@@ -570,7 +598,8 @@ uv run pytest
   a model file crafted by an attacker can corrupt memory. This project only loads models it
   trained itself. Do not load a LightGBM model file from a source you do not trust.
 - **The gateway is local only:** kind has no load balancer, so the gateway is reached with a
-  port-forward, over HTTP, and models are told apart by the `Host` header. In a cloud it would
+  port-forward, over HTTP. Dashboards are told apart by names ending in `.localhost`, and
+  models by the `Host` header. In a cloud it would
   get a real address and DNS names.
 
 ## Roadmap

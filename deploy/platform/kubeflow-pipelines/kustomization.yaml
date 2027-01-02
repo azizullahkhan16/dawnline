@@ -29,6 +29,7 @@ resources:
   - upstream/platform-agnostic-postgresql.yaml
   - database-credentials.yaml
   - object-store-keys.yaml
+  - route.yaml
 patches:
   # The four parts of Kubeflow that name the object store.
   - path: patches/api-server.yaml
