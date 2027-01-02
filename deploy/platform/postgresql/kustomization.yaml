@@ -1,0 +1,13 @@
+# The shared PostgreSQL. Installed by Argo CD (deploy/apps/postgresql.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - credentials.yaml
+  - postgresql.yaml
+configMapGenerator:
+  # The generated name ends in a hash of the script. A changed script therefore changes
+  # the pod and restarts it, and a restart is the only time the script runs.
+  - name: postgresql-scripts
+    namespace: storage
+    files:
+      - ensure-roles.sh

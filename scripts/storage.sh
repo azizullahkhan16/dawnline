@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Wait for and check the shared object store, SeaweedFS, and External Secrets, which creates
-# its keys, on the local kind cluster.
-# Argo CD installs both from deploy/apps; nothing is installed from here.
+# Wait for and check the shared data services on the local kind cluster: SeaweedFS (object
+# storage), PostgreSQL, and External Secrets, which creates their keys and passwords.
+# Argo CD installs all three from deploy/apps; nothing is installed from here.
 # Usage: scripts/storage.sh <wait|status|ui>
 set -euo pipefail
 
@@ -9,18 +9,20 @@ set -euo pipefail
 # current context cannot send a command to another cluster.
 readonly KUBE_CONTEXT="kind-dawnline"
 readonly ARGOCD_NAMESPACE="argocd"
-# These must match metadata and the destination namespace in deploy/apps/external-secrets.yaml
-# and deploy/apps/seaweedfs.yaml. External Secrets comes first: SeaweedFS waits for it.
-readonly APPLICATIONS="external-secrets seaweedfs"
+# These must match metadata and the destination namespace in the files of the same names in
+# deploy/apps. External Secrets comes first: the other two wait for it.
+readonly APPLICATIONS="external-secrets seaweedfs postgresql"
 readonly STORAGE_NAMESPACE="storage"
 # Named by the SeaweedFS chart: the application's name, then "-all-in-one".
 readonly SEAWEEDFS="seaweedfs-all-in-one"
 # The chart's default port for the filer, which has the file browser.
 readonly FILER_PORT=8888
+# The StatefulSet in deploy/platform/postgresql/postgresql.yaml.
+readonly POSTGRESQL="postgresql"
 readonly UI_PORT="${UI_PORT:-8888}"
-# Argo CD creates the seaweedfs application only once cert-manager, Envoy Gateway and
-# External Secrets are healthy, which on a new cluster means after their images are
-# downloaded.
+# Argo CD creates the seaweedfs and postgresql applications only once cert-manager, Envoy
+# Gateway and External Secrets are healthy, which on a new cluster means after their images
+# are downloaded.
 readonly APPLICATION_APPEAR_SECONDS=900
 # A new cluster has no images cached.
 readonly READY_TIMEOUT="600s"
@@ -30,16 +32,17 @@ usage() {
 Usage: scripts/storage.sh <command>
 
 Commands:
-  wait       Wait until Argo CD has installed External Secrets and SeaweedFS and both are
-             ready. Changes nothing, so it is safe to run at any time.
-  status     Show Argo CD's applications, the SeaweedFS pod, its volume claim, the keys of
-             its users and its buckets
+  wait       Wait until Argo CD has installed External Secrets, SeaweedFS and PostgreSQL
+             and all three are ready. Changes nothing, so it is safe to run at any time.
+  status     Show Argo CD's applications, the pods and volume claims, the keys and
+             passwords, SeaweedFS's buckets and PostgreSQL's databases
   ui         Forward SeaweedFS's file browser to http://localhost:${UI_PORT} until you press
              Ctrl+C (set UI_PORT to use another port)
 
-Argo CD installs both after: scripts/cluster.sh create
-To remove SeaweedFS, remove deploy/apps/seaweedfs.yaml and push; Argo CD uninstalls it. The
-stored files stay on the laptop: see "Data that survives a rebuild" in the README.
+Argo CD installs all three after: scripts/cluster.sh create
+To remove SeaweedFS or PostgreSQL, remove its file in deploy/apps and push; Argo CD
+uninstalls it. The stored files and databases stay on the laptop: see "Data that survives a
+rebuild" in the README.
 USAGE
 }
 
@@ -98,7 +101,7 @@ cmd_status() {
 
   if ! kctl get namespace "${STORAGE_NAMESPACE}" >/dev/null 2>&1; then
     echo
-    echo "SeaweedFS is not installed yet. Wait for Argo CD with: scripts/storage.sh wait"
+    echo "Nothing is installed yet. Wait for Argo CD with: scripts/storage.sh wait"
     return
   fi
 
@@ -111,7 +114,7 @@ cmd_status() {
   kctl get persistentvolumeclaims -n "${STORAGE_NAMESPACE}"
 
   echo
-  echo "== Keys made by External Secrets, and their copies in other namespaces =="
+  echo "== Keys and passwords made by External Secrets, and their copies in other namespaces =="
   kctl get externalsecrets.external-secrets.io --all-namespaces
 
   echo
@@ -119,6 +122,14 @@ cmd_status() {
   kctl exec -n "${STORAGE_NAMESPACE}" "deployment/${SEAWEEDFS}" -- \
     sh -c "echo s3.bucket.list | weed shell" ||
     echo "SeaweedFS is not answering yet."
+
+  echo
+  echo "== Databases =="
+  kctl exec -n "${STORAGE_NAMESPACE}" "statefulset/${POSTGRESQL}" -- \
+    psql --username=postgres --command="SELECT datname AS database, \
+      pg_get_userbyid(datdba) AS owner, pg_size_pretty(pg_database_size(datname)) AS size \
+      FROM pg_database WHERE NOT datistemplate ORDER BY datname" ||
+    echo "PostgreSQL is not answering yet."
 }
 
 cmd_ui() {

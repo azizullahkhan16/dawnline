@@ -1,0 +1,108 @@
+# The shared PostgreSQL: one pod from the official image, with one database per tool.
+# docs/PLAN.md section 5 says why it is not run by an operator.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgresql
+  namespace: storage
+spec:
+  # Headless: a StatefulSet needs such a Service, and with one pod a second Service that
+  # spreads connections would add nothing. Tools reach the pod at postgresql.storage:5432.
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: postgresql
+  ports:
+    - name: postgresql
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgresql
+  namespace: storage
+spec:
+  serviceName: postgresql
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgresql
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgresql
+    spec:
+      containers:
+        - name: postgresql
+          # The image keeps its data in a folder named after the major version (18). An
+          # image of a newer major version does not read that folder and starts with an
+          # empty database; the data has to be moved with pg_upgrade first.
+          image: postgres:18.7
+          ports:
+            - name: postgresql
+              containerPort: 5432
+          env:
+            # The image refuses to set up a new database without it, and uses it only
+            # then. Afterwards ensure-roles.sh keeps the password equal to the Secret.
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-superuser
+                  key: password
+          lifecycle:
+            # Kubernetes reports the container as started only when this has finished, so
+            # no tool connects before its role, database and password are in place.
+            postStart:
+              exec:
+                command: ["sh", "/opt/postgresql-scripts/ensure-roles.sh"]
+          readinessProbe:
+            exec:
+              # 127.0.0.1 and the user name for the reasons given in ensure-roles.sh.
+              command: ["pg_isready", "--host=127.0.0.1", "--username=postgres"]
+          resources:
+            # A pod that requests nothing is the first to be stopped when the laptop runs
+            # short of memory.
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          volumeMounts:
+            - name: data
+              # Where the image, from version 18 on, declares its volume: the parent of
+              # the per-version data folder.
+              mountPath: /var/lib/postgresql
+            - name: users
+              mountPath: /etc/postgresql-users
+              readOnly: true
+            - name: scripts
+              mountPath: /opt/postgresql-scripts
+              readOnly: true
+      volumes:
+        # One file per user, named after the role and holding its password. ensure-roles.sh
+        # creates a role and a database for each.
+        - name: users
+          projected:
+            sources:
+              - secret:
+                  name: postgresql-superuser
+                  items:
+                    - key: password
+                      path: postgres
+              - secret:
+                  name: postgresql-mlflow
+                  items:
+                    - key: password
+                      path: mlflow
+        - name: scripts
+          configMap:
+            name: postgresql-scripts
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # Keeps the data across a cluster rebuild; kind's default class deletes it with
+        # the cluster. The class is defined in infra/terraform/bootstrap/main.tf.
+        storageClassName: retained
+        resources:
+          requests:
+            # Kubernetes requires a size. The class does not enforce it: the real limit is
+            # the laptop's disk.
+            storage: 5Gi
