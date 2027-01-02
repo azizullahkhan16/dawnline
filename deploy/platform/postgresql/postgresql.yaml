@@ -47,6 +47,12 @@ spec:
                 secretKeyRef:
                   name: postgresql-superuser
                   key: password
+            # Read by ensure-roles.sh: roles that may create databases and get none made
+            # for them. Kubeflow Pipelines creates its three databases itself when it
+            # starts, and stops if PostgreSQL refuses (client_manager.go of its API
+            # server and of its cache server, version 2.18.3).
+            - name: CREATEDB_ROLES
+              value: kubeflow
           lifecycle:
             # Kubernetes reports the container as started only when this has finished, so
             # no tool connects before its role, database and password are in place.
@@ -76,7 +82,7 @@ spec:
               readOnly: true
       volumes:
         # One file per user, named after the role and holding its password. ensure-roles.sh
-        # creates a role and a database for each.
+        # creates the role for each.
         - name: users
           projected:
             sources:
@@ -90,6 +96,11 @@ spec:
                   items:
                     - key: password
                       path: mlflow
+              - secret:
+                  name: postgresql-kubeflow
+                  items:
+                    - key: password
+                      path: kubeflow
         - name: scripts
           configMap:
             name: postgresql-scripts

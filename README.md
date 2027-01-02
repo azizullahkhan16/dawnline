@@ -29,7 +29,7 @@ repository today.
 | Cluster created by Terraform, with Argo CD 3.6.7 installed | Working |
 | Every tool above installed from Git and kept in sync by Argo CD | Working |
 | Shared object storage (SeaweedFS): one key pair per tool, created in the cluster, none in Git | Working |
-| Kubeflow Pipelines keeps its files in the shared storage | Working |
+| Kubeflow Pipelines keeps its files in the shared SeaweedFS and its records in the shared PostgreSQL | Working |
 | Shared PostgreSQL, one database per tool, with passwords created in the cluster | Working |
 | MLflow in the cluster, with its records in PostgreSQL and its files in SeaweedFS | Working |
 | Image builds, managed by Argo CD | Planned |
@@ -209,8 +209,8 @@ Until then, check that the gateway and KServe are ready:
 The gateway `platform-gateway` should show `True` under `PROGRAMMED`, and the deployment
 `kserve-controller-manager` should show `1/1`.
 
-**Shared storage.** Kubeflow Pipelines keeps its files in SeaweedFS; PostgreSQL has a
-database waiting for MLflow. Check that both are ready:
+**Shared storage.** Kubeflow Pipelines and MLflow keep their files in SeaweedFS and their
+records in PostgreSQL. Check that both are ready:
 
 ```bash
 ./scripts/storage.sh status
@@ -219,8 +219,9 @@ database waiting for MLflow. Check that both are ready:
 Every line under the keys heading should show `SecretSynced`, and three buckets should be
 listed: `data`, `kfp-artifacts` and `mlflow`. To look inside them, open the file browser
 at http://localhost:8888 with `./scripts/storage.sh ui`. After a pipeline run, its files are
-under `/buckets/kfp-artifacts`. Two databases should be listed: `mlflow`, owned by `mlflow`,
-and PostgreSQL's own `postgres`.
+under `/buckets/kfp-artifacts`. Five databases should be listed: `mlflow`, owned by `mlflow`;
+`cachedb`, `mlmdpostgres` and `mlpipeline`, which Kubeflow Pipelines creates when it first
+starts, owned by `kubeflow`; and PostgreSQL's own `postgres`.
 
 **MLflow.** Open it at http://localhost:5000. The command keeps running until you press
 Ctrl+C.
@@ -249,7 +250,7 @@ bucket `mlflow`. Runs recorded earlier in `mlflow.db` are not copied over.
 | `./scripts/cluster.sh stop` | Stops the cluster to free memory; nothing is lost |
 | `./scripts/cluster.sh start` | Starts it again |
 | `./scripts/cluster.sh delete` | Deletes the cluster, keeps the data |
-| `./scripts/kubeflow-pipelines.sh status` | Argo CD's application, deployments, volume claims and pods that are not ready |
+| `./scripts/kubeflow-pipelines.sh status` | Argo CD's application, deployments, the copied database password and storage keys, and pods that are not ready |
 | `./scripts/mlflow.sh status` | Argo CD's application, MLflow's deployment and its copied database address and storage keys |
 | `./scripts/mlflow.sh ui` | Opens MLflow at http://localhost:5000, which is also where training sends its runs |
 | `./scripts/networking.sh status` | Argo CD's applications, cert-manager, Envoy Gateway, the gateway and the routes attached to it |
@@ -294,9 +295,9 @@ Helm chart.
 | `envoy-gateway` | Envoy Gateway 1.10.1, then the shared gateway once the controller is ready | `deploy/platform/envoy-gateway/` |
 | `external-secrets` | External Secrets Operator 3.0.0, which creates the passwords and keys the tools need, so that none is stored in Git | Its Helm chart, from `charts.external-secrets.io` |
 | `kserve` | KServe 0.21.0, then its model servers once the controller is ready | `deploy/platform/kserve/` |
-| `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3, without the object store it ships: its files go to the shared SeaweedFS | `deploy/platform/kubeflow-pipelines/` |
+| `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3 in its variant for PostgreSQL, without the database and object store it ships: its records go to the shared PostgreSQL and its files to the shared SeaweedFS | `deploy/platform/kubeflow-pipelines/` |
 | `mlflow` | MLflow 3.19.0: its database address and storage keys first, copied from `storage`, then the server | Its Helm chart, from `ghcr.io/mlflow/charts`, with the settings and copies in `deploy/platform/mlflow/` |
-| `postgresql` | PostgreSQL 18.7, one pod from the official image: the passwords first, then the pod, which creates a role and a database for each tool when it starts | `deploy/platform/postgresql/` |
+| `postgresql` | PostgreSQL 18.7, one pod from the official image: the passwords first, then the pod, which creates a role for each tool when it starts, with a database of its own or the right to create some | `deploy/platform/postgresql/` |
 | `seaweedfs` | SeaweedFS 4.60, the shared object storage: one key pair per tool first, then one pod, then the buckets `data`, `kfp-artifacts` and `mlflow` | Its Helm chart, from `seaweedfs.github.io`, with the settings and keys in `deploy/platform/seaweedfs/` |
 
 All belong to the Argo CD project `platform`, which allows only this cluster as the target.
@@ -559,8 +560,11 @@ uv run pytest
 - **Terraform is tested on Windows only:** creating, stopping, starting and deleting the cluster
   were run with Terraform 1.14.4 on Windows 11. The provider versions are locked for Linux and
   macOS too, but nothing has been run there.
-- **Kubeflow Pipelines storage:** it currently uses the MySQL and SeaweedFS that ship with it. A
-  shared object store replaces the bundled one in a later phase.
+- **Connections inside the cluster are not encrypted:** the tools reach PostgreSQL and
+  SeaweedFS over plain connections that do not leave the cluster. A managed database and
+  object store in a cloud are reached over TLS.
+- **Kubeflow's database user may create databases:** Kubeflow Pipelines creates its three
+  databases itself and stops if it may not. Its user cannot read another tool's tables.
 - **LightGBM security advisory:** LightGBM 4.7.0, the newest release, has an open advisory
   ([CVE-2026-92786](https://github.com/advisories/GHSA-fhjh-xqqj-cjf5)) with no fixed version:
   a model file crafted by an attacker can corrupt memory. This project only loads models it
