@@ -4,6 +4,9 @@ metadata:
   name: kubeflow-pipelines
   # Argo CD only acts on applications in its own namespace.
   namespace: argocd
+  annotations:
+    # After seaweedfs (wave 1): Kubeflow keeps its files there and copies its keys from it.
+    argocd.argoproj.io/sync-wave: "2"
   finalizers:
     # Removing this file uninstalls Kubeflow Pipelines; without the finalizer only the
     # application is removed and the tool keeps running with nothing managing it.

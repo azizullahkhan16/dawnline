@@ -1,0 +1,41 @@
+# The UI fetches files itself to show them. It has two sets of settings: MINIO_* for the
+# step logs that Argo Workflows saved, and AWS_* for files at an s3:// address.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-ui
+  namespace: kubeflow
+spec:
+  template:
+    spec:
+      containers:
+        - name: ml-pipeline-ui
+          env:
+            - name: MINIO_HOST
+              value: seaweedfs-all-in-one
+            - name: MINIO_NAMESPACE
+              value: storage
+              # Upstream reads the UI's own namespace here; a field cannot have both.
+              valueFrom: null
+            - name: MINIO_PORT
+              value: "8333"
+            - name: ARGO_ARCHIVE_BUCKETNAME
+              value: kfp-artifacts
+            # The UI only fetches from an s3:// address whose host, port and scheme equal
+            # these three (frontend/server/handlers/artifacts.ts in Kubeflow Pipelines 2.18.3).
+            - name: AWS_S3_ENDPOINT
+              value: seaweedfs-all-in-one.storage
+            - name: AWS_S3_PORT
+              value: "8333"
+            - name: AWS_SSL
+              value: "false"
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: mlpipeline-minio-artifact
+                  key: accesskey
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mlpipeline-minio-artifact
+                  key: secretkey

@@ -1,5 +1,10 @@
 # Kubeflow Pipelines. Installed by Argo CD (deploy/apps/kubeflow-pipelines.yaml).
 #
+# It keeps its files in the shared SeaweedFS (deploy/platform/seaweedfs), in the bucket
+# kfp-artifacts, and not in the SeaweedFS that Kubeflow ships. The shared store's address,
+# seaweedfs-all-in-one.storage:8333, and the bucket's name are repeated in ./patches, once
+# for each part of Kubeflow that reads them.
+#
 # ./upstream holds Kubeflow's own install files, built once and stored here. Kubeflow publishes
 # no release file, only Kustomize folders, and those folders point at the Argo Workflows
 # repository, which Kustomize then downloads with a fixed limit of 27 seconds. From inside this
@@ -20,14 +25,73 @@ resources:
   # Kubeflow's install guide uses: at this tag env/dev sets every Kubeflow image to "master"
   # and adds two deployments that only work on Google Cloud.
   - upstream/platform-agnostic.yaml
+  - object-store-keys.yaml
 patches:
-  # MySQL (run history, metadata) and SeaweedFS (pipeline files, step outputs) keep their data
-  # across a cluster rebuild. Upstream names no class, so they would get kind's default one,
-  # whose data is deleted with the cluster. The class is defined in
-  # infra/terraform/bootstrap/main.tf.
+  # MySQL (run history, metadata) keeps its data across a cluster rebuild. Upstream names no
+  # class, so it would get kind's default one, whose data is deleted with the cluster. The
+  # class is defined in infra/terraform/bootstrap/main.tf.
   - target:
       kind: PersistentVolumeClaim
     patch: |-
       - op: add
         path: /spec/storageClassName
         value: retained
+
+  # The four parts of Kubeflow that name the object store.
+  - path: patches/api-server.yaml
+  - path: patches/launcher.yaml
+  - path: patches/workflow-controller.yaml
+  - path: patches/ui.yaml
+  # The API server reads the bucket's name from here.
+  - target:
+      kind: ConfigMap
+      name: pipeline-install-config
+    patch: |-
+      - op: replace
+        path: /data/bucketName
+        value: kfp-artifacts
+
+  # The SeaweedFS that Kubeflow ships, and its Secret with keys that are public in Kubeflow's
+  # repository. object-store-keys.yaml creates the Secret of the same name.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: seaweedfs
+        namespace: kubeflow
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: seaweedfs
+        namespace: kubeflow
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: seaweedfs-pvc
+        namespace: kubeflow
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: seaweedfs
+        namespace: kubeflow
+      $patch: delete
+  - patch: |-
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: seaweedfs
+        namespace: kubeflow
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: mlpipeline-minio-artifact
+        namespace: kubeflow
+      $patch: delete

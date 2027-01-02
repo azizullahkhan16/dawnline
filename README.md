@@ -28,8 +28,11 @@ repository today.
 | Checks on every pull request: hooks, tests and a scan for secrets | Working |
 | Cluster created by Terraform, with Argo CD 3.6.7 installed | Working |
 | Every tool above installed from Git and kept in sync by Argo CD | Working |
-| Shared object storage (SeaweedFS), with keys created in the cluster and none in Git | Working |
-| MLflow and image builds, managed by Argo CD; Kubeflow Pipelines moved to the shared storage | Planned |
+| Shared object storage (SeaweedFS): one key pair per tool, created in the cluster, none in Git | Working |
+| Kubeflow Pipelines keeps its files in the shared storage | Working |
+| Shared PostgreSQL, one database per tool, with passwords created in the cluster | Working |
+| MLflow in the cluster, with its records in PostgreSQL and its files in SeaweedFS | Working |
+| Image builds, managed by Argo CD | Planned |
 | Monitoring and automated retraining | Planned |
 
 The full plan, with the reason for every tool choice, is in [docs/PLAN.md](docs/PLAN.md).
@@ -134,15 +137,7 @@ cd dawnline
    The cluster is added to `~/.kube/config` as the context `kind-dawnline`, which becomes the
    current context. If you have set `KUBECONFIG`, it must name one existing file, not a list.
 
-2. Wait for Kubeflow Pipelines. Argo CD has been installing it since step 1; this command
-   installs nothing and returns when it is ready. On a new cluster that takes 10 to 15
-   minutes while images download.
-
-   ```bash
-   ./scripts/kubeflow-pipelines.sh wait
-   ```
-
-3. Wait for the networking layer: cert-manager for certificates, and Envoy Gateway with one
+2. Wait for the networking layer: cert-manager for certificates, and Envoy Gateway with one
    shared gateway as the entry point into the cluster. Argo CD has been installing both since
    step 1; this command installs nothing and returns when they are ready.
 
@@ -150,26 +145,43 @@ cd dawnline
    ./scripts/networking.sh wait
    ```
 
-4. Wait for KServe, which serves models. Argo CD installs it once the networking layer is
+3. Wait for KServe, which serves models. Argo CD installs it once the networking layer is
    healthy; this command installs nothing and returns when KServe is ready.
 
    ```bash
    ./scripts/kserve.sh wait
    ```
 
-5. Wait for the shared object storage: SeaweedFS, and External Secrets, which creates its
-   keys. Argo CD installs SeaweedFS once the tools of steps 2 and 3 are healthy; this command
-   installs nothing and returns when both are ready.
+4. Wait for the shared data services: SeaweedFS (object storage), PostgreSQL, and External
+   Secrets, which creates their keys and passwords. Argo CD installs SeaweedFS and PostgreSQL
+   once the tools of step 2 and External Secrets are healthy; this command installs nothing
+   and returns when all three are ready.
 
    ```bash
    ./scripts/storage.sh wait
    ```
 
-Steps 2 to 5 only wait, so they can be run in any order or in separate terminals.
+5. Wait for Kubeflow Pipelines. Argo CD installs it last, because it keeps its files in the
+   shared storage; this command installs nothing and returns when it is ready. On a new
+   cluster its own images take 10 to 15 minutes to download.
+
+   ```bash
+   ./scripts/kubeflow-pipelines.sh wait
+   ```
+
+6. Wait for MLflow, which records training runs and holds the model registry. Argo CD
+   installs it last too, because it keeps its records in PostgreSQL and its files in
+   SeaweedFS; this command installs nothing and returns when it is ready.
+
+   ```bash
+   ./scripts/mlflow.sh wait
+   ```
+
+Steps 2 to 6 only wait, so they can be run in any order or in separate terminals.
 
 ### Check that it works
 
-**Argo CD.** It installs every tool on its own after the cluster is created. All seven
+**Argo CD.** It installs every tool on its own after the cluster is created. All nine
 applications should show `Synced` and `Healthy`:
 
 ```bash
@@ -197,16 +209,37 @@ Until then, check that the gateway and KServe are ready:
 The gateway `platform-gateway` should show `True` under `PROGRAMMED`, and the deployment
 `kserve-controller-manager` should show `1/1`.
 
-**Object storage.** Nothing uses it yet; Kubeflow Pipelines still has its own store. Check
-that it is ready:
+**Shared storage.** Kubeflow Pipelines keeps its files in SeaweedFS; PostgreSQL has a
+database waiting for MLflow. Check that both are ready:
 
 ```bash
 ./scripts/storage.sh status
 ```
 
-The key `seaweedfs-s3-credentials` should show `SecretSynced`, and three buckets should be
+Every line under the keys heading should show `SecretSynced`, and three buckets should be
 listed: `data`, `kfp-artifacts` and `mlflow`. To look inside them, open the file browser
-at http://localhost:8888 with `./scripts/storage.sh ui`.
+at http://localhost:8888 with `./scripts/storage.sh ui`. After a pipeline run, its files are
+under `/buckets/kfp-artifacts`. Two databases should be listed: `mlflow`, owned by `mlflow`,
+and PostgreSQL's own `postgres`.
+
+**MLflow.** Open it at http://localhost:5000. The command keeps running until you press
+Ctrl+C.
+
+```bash
+./scripts/mlflow.sh ui
+```
+
+While it runs, a training run started in another terminal is recorded there when
+`MLFLOW_TRACKING_URI` names it. Without that setting the run goes to the file `mlflow.db` in
+the root folder, as in "Get the data and build the model inputs" below.
+
+```bash
+MLFLOW_TRACKING_URI=http://localhost:5000 uv run python -m dawnline.training.train --run-name "first model in the cluster"
+```
+
+The run should appear in the experiment, and its model's files should open in the screen.
+The laptop needs no storage keys: it sends the files to MLflow, which writes them to the
+bucket `mlflow`. Runs recorded earlier in `mlflow.db` are not copied over.
 
 ## Everyday commands
 
@@ -217,10 +250,12 @@ at http://localhost:8888 with `./scripts/storage.sh ui`.
 | `./scripts/cluster.sh start` | Starts it again |
 | `./scripts/cluster.sh delete` | Deletes the cluster, keeps the data |
 | `./scripts/kubeflow-pipelines.sh status` | Argo CD's application, deployments, volume claims and pods that are not ready |
+| `./scripts/mlflow.sh status` | Argo CD's application, MLflow's deployment and its copied database address and storage keys |
+| `./scripts/mlflow.sh ui` | Opens MLflow at http://localhost:5000, which is also where training sends its runs |
 | `./scripts/networking.sh status` | Argo CD's applications, cert-manager, Envoy Gateway, the gateway and the routes attached to it |
 | `./scripts/networking.sh forward` | Opens the gateway at http://localhost:8081, where served models are reached |
 | `./scripts/kserve.sh status` | Argo CD's application, KServe's controller and every served model |
-| `./scripts/storage.sh status` | Argo CD's applications, the SeaweedFS pod, its volume claim, its keys and its buckets |
+| `./scripts/storage.sh status` | Argo CD's applications, the pods and volume claims of SeaweedFS and PostgreSQL, the keys and passwords, the buckets and the databases |
 | `./scripts/storage.sh ui` | Opens SeaweedFS's file browser at http://localhost:8888 |
 
 Every script prints its full help when run with `help`.
@@ -259,8 +294,10 @@ Helm chart.
 | `envoy-gateway` | Envoy Gateway 1.10.1, then the shared gateway once the controller is ready | `deploy/platform/envoy-gateway/` |
 | `external-secrets` | External Secrets Operator 3.0.0, which creates the passwords and keys the tools need, so that none is stored in Git | Its Helm chart, from `charts.external-secrets.io` |
 | `kserve` | KServe 0.21.0, then its model servers once the controller is ready | `deploy/platform/kserve/` |
-| `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3 | `deploy/platform/kubeflow-pipelines/` |
-| `seaweedfs` | SeaweedFS 4.60, the shared object storage: its keys first, then one pod, then the buckets `data`, `kfp-artifacts` and `mlflow` | Its Helm chart, from `seaweedfs.github.io`, with the settings and keys in `deploy/platform/seaweedfs/` |
+| `kubeflow-pipelines` | Kubeflow Pipelines 2.18.3, without the object store it ships: its files go to the shared SeaweedFS | `deploy/platform/kubeflow-pipelines/` |
+| `mlflow` | MLflow 3.19.0: its database address and storage keys first, copied from `storage`, then the server | Its Helm chart, from `ghcr.io/mlflow/charts`, with the settings and copies in `deploy/platform/mlflow/` |
+| `postgresql` | PostgreSQL 18.7, one pod from the official image: the passwords first, then the pod, which creates a role and a database for each tool when it starts | `deploy/platform/postgresql/` |
+| `seaweedfs` | SeaweedFS 4.60, the shared object storage: one key pair per tool first, then one pod, then the buckets `data`, `kfp-artifacts` and `mlflow` | Its Helm chart, from `seaweedfs.github.io`, with the settings and keys in `deploy/platform/seaweedfs/` |
 
 All belong to the Argo CD project `platform`, which allows only this cluster as the target.
 As sources it allows this repository and the Helm chart repositories listed at the top of
@@ -270,9 +307,10 @@ Kubeflow Pipelines' folder holds a stored copy of Kubeflow's install files, abou
 place of a link to them. The reason and the upgrade commands are at the top of
 `deploy/platform/kubeflow-pipelines/kustomization.yaml`.
 
-- A tool that needs another waits for it. Argo CD creates `kserve` and `seaweedfs` only when
-  the other four tools are healthy: `kserve` needs `cert-manager` and `envoy-gateway`, and
-  `seaweedfs` needs `external-secrets`.
+- A tool that needs another waits for it. Argo CD creates the applications in three rounds,
+  each once the round before is healthy: first `cert-manager`, `envoy-gateway` and
+  `external-secrets`; then `kserve`, `postgresql` and `seaweedfs`; then `kubeflow-pipelines`
+  and `mlflow`, which keep their data in the two before them.
 - Argo CD reads GitHub, not your local folder. A change takes effect after it is pushed, and
   within two to three minutes, which is how often Argo CD looks.
 - A change made by hand in the cluster is undone, and removing a file from `deploy/apps/`
@@ -295,8 +333,11 @@ worker node. Volume claims that ask for the `retained` storage class get one fix
 volume, so a rebuilt cluster finds the same data again, whichever worker a pod is placed on.
 
 In practice: delete the cluster and create it again. Argo CD installs Kubeflow Pipelines again,
-and earlier pipeline runs are still listed. The files in SeaweedFS are kept the same way. Its
-keys are not: a rebuilt cluster creates new ones, and every tool reads them from the cluster.
+and earlier pipeline runs are still listed. The files in SeaweedFS and the databases in
+PostgreSQL are kept the same way. Keys and passwords are not: a rebuilt cluster creates new
+ones, every tool reads them from the cluster, and PostgreSQL sets its users' passwords to the
+new ones each time it starts. MLflow keeps nothing itself, so its runs and registered models
+come back with those two.
 
 To erase everything, including the data:
 

@@ -3,10 +3,6 @@
 # values.yaml holds the chart's settings and is not listed here: it is not a Kubernetes object.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: storage
 resources:
+  - secret-store.yaml
   - credentials.yaml
-commonAnnotations:
-  # Before the chart's objects (wave 0): Argo CD waits until the keys exist, so the SeaweedFS
-  # pod does not start without them.
-  argocd.argoproj.io/sync-wave: "-1"

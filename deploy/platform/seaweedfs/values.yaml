@@ -22,24 +22,22 @@ allInOne:
     enabled: true
     # Without it every request is accepted, with any keys or none.
     enableAuth: true
+    # Our own list of users, one per tool, which ./credentials.yaml has External Secrets
+    # build. The chart's own list has two users that can each reach every bucket, and it
+    # makes up random keys for them each time it is rendered.
+    existingConfigSecret: seaweedfs-s3-config
     # One bucket per user of the store, so that no tool can see another's files by accident.
     # The chart creates them with a job after each sync and skips the ones that exist.
     createBuckets:
       - name: kfp-artifacts
       - name: mlflow
       - name: data
+  podAnnotations:
+    # SeaweedFS reads its list of users only when it starts. Changing this value restarts
+    # the pod, so change it whenever a user is added in ./credentials.yaml.
+    dawnline/s3-users: kubeflow,mlflow
   data:
     # The default, emptyDir, loses every file when the pod restarts.
     type: persistentVolumeClaim
     # Kept on the laptop when the cluster is deleted (infra/terraform/bootstrap).
     storageClass: retained
-
-s3:
-  credentials:
-    # Both of the chart's users take their keys from the Secret that ./credentials.yaml has
-    # External Secrets create. For a user without one the chart makes up random keys each time
-    # it is rendered, and Argo CD renders it on every sync.
-    admin:
-      existingSecret: seaweedfs-s3-credentials
-    read:
-      existingSecret: seaweedfs-s3-credentials

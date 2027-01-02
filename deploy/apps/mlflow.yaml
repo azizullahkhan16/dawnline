@@ -1,0 +1,49 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mlflow
+  # Argo CD only acts on applications in its own namespace.
+  namespace: argocd
+  labels:
+    # Tells the root application that this repository is the first of several sources, so it
+    # sets the repository and revision there and leaves the chart's alone
+    # (infra/terraform/bootstrap).
+    this-repo-source: first-of-several
+  annotations:
+    # After postgresql and seaweedfs (wave 1): MLflow keeps its records in one and its files
+    # in the other.
+    argocd.argoproj.io/sync-wave: "2"
+  finalizers:
+    # Removing this file uninstalls MLflow; without the finalizer only the application is
+    # removed and the tool keeps running with nothing managing it. Its records and files
+    # stay in PostgreSQL and SeaweedFS either way.
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  # Created by infra/terraform/bootstrap, which also lists the chart repositories it allows.
+  project: platform
+  sources:
+    # The copied Secrets, and the chart's settings under the name "values".
+    - repoURL: https://github.com/azizullahkhan16/dawnline.git
+      targetRevision: master
+      path: deploy/platform/mlflow
+      ref: values
+    # MLflow publishes its chart in a container registry, which Argo CD names without
+    # "oci://". The chart's version is MLflow's version.
+    - repoURL: ghcr.io/mlflow/charts
+      chart: mlflow
+      targetRevision: 3.19.0
+      helm:
+        valueFiles:
+          - $values/deploy/platform/mlflow/values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: mlflow
+  syncPolicy:
+    # The default is to only report a difference and wait for a manual sync.
+    automated:
+      prune: true
+      # A change made by hand in the cluster is undone.
+      selfHeal: true
+    syncOptions:
+      # Neither the chart nor the folder creates the namespace.
+      - CreateNamespace=true
