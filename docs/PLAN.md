@@ -247,6 +247,7 @@ Each becomes a short decision record in the repo. These are good interview mater
   - Kubeflow's Secret keeps the name `postgres-secret`, copied from `storage` like the storage keys.
   - Run history is reset: MySQL's data is not migrated. The folders of Kubeflow's old MySQL and old SeaweedFS on the data volume are both unused and can be removed by hand.
   - On a cluster that is already running, the three applications change at the same time, so Kubeflow's pods may restart a few times until PostgreSQL has the new role. On a new cluster the sync waves order them.
+  - Result on the cluster, 2 January 2027: all nine applications Synced and Healthy. Kubeflow created its three databases, owned by `kubeflow`; a tutorial pipeline ran and is recorded in `mlpipeline`. MySQL, its volume claim and its Secret are gone from `kubeflow`. Kubeflow's pods restarted one to three times during the switch, as expected on a running cluster. The three node containers use about 8.4 GB of memory together.
   - Not verified: how well-used the PostgreSQL variant is compared with MySQL, Kubeflow's default.
 - **No feature store at first.** Features here are time lags and weather, computed in one place. Feast 0.69 is a stretch goal, added only if a real need appears.
 - **Kubeflow over Airflow.** They were close in postings (29% and 24%). Kubeflow is ML-specific and Kubernetes-native. Airflow 3.4.1 is the fallback if Kubeflow is unstable on this laptop.
